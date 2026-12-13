@@ -21,6 +21,7 @@ import argparse
 import json
 import re
 import sys
+import time
 import zipfile
 from base64 import urlsafe_b64decode
 from pathlib import Path
@@ -133,7 +134,8 @@ README = """Boses Bantay host setup
    (Services > Computers > Add computer). It expires after 15 minutes,
    so you can also press Enter and enter it later in the app
    (Setup > This computer).
-4. Open "Boses Bantay Services" on the desktop and press Start all.
+4. The Services App opens by itself when setup finishes. Later, open it from the
+   "Boses Bantay Services" shortcut on the desktop and press Start all.
 
 Keep the computer on and online while it serves residents. Only computers
 approved by a System Administrator can serve; an administrator can revoke a
@@ -154,6 +156,7 @@ def build(mobile=MOBILE, whisper=None, env_file=None, out=None):
         raise BuildError(f'The shared settings file was not found: {env_file}')
     env = parse_env(env_file.read_text(encoding='utf-8-sig'))
     config = public_config(env)
+    config['package_version'] = time.strftime('%Y%m%d%H%M%S')  # lets an installed copy know when a newer setup arrives
     files = collect(mobile, whisper)
     for extra, target in ((HERE / 'setup_host.py', 'setup_host.py'), (HERE / 'setup_gui.py', 'setup_gui.py'), (HERE / 'Setup-BosesBantay.cmd', 'Setup-BosesBantay.cmd')):
         if not extra.is_file():

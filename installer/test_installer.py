@@ -146,6 +146,7 @@ class BuildTests(unittest.TestCase):
             with zipfile.ZipFile(out) as package:
                 names = set(package.namelist())
                 config = json.loads(package.read('public-config.json'))
+            self.assertTrue(config.pop('package_version'))
             self.assertEqual(config, PUBLIC)
             self.assertIn('app/boses-bantay-mobile/services/chatbot/rag-bot/mobile_api.py', names)
             self.assertIn('app/boses-bantay-mobile/services/chatbot/rag-bot/menu_kb.json', names)

@@ -151,5 +151,67 @@ class WindowFlowTests(unittest.TestCase):
                 self.assertTrue(fake.Tk.called)
 
 
+class OneProgramTests(unittest.TestCase):
+    def installed(self, tmp, version='v1'):
+        root = Path(tmp, 'root')
+        python = setup.rag_bot_dir(root) / '.venv' / 'Scripts' / 'python.exe'
+        python.parent.mkdir(parents=True)
+        python.write_text('')
+        setup.write_marker(root, version)
+        package = Path(tmp, 'pkg')
+        package.mkdir()
+        (package / 'public-config.json').write_text(json.dumps({**PUBLIC, 'package_version': version}))
+        return root, package
+
+    def test_fresh_computer_shows_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(gui.startup_action(Path(tmp, 'root'), tmp), 'setup')
+
+    def test_installed_computer_opens_the_app_directly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, package = self.installed(tmp)
+            self.assertEqual(gui.startup_action(root, package), 'app')
+            self.assertEqual(gui.startup_action(root, package, force_setup=True), 'setup')
+
+    def test_newer_package_runs_setup_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, package = self.installed(tmp, 'v1')
+            (package / 'public-config.json').write_text(json.dumps({**PUBLIC, 'package_version': 'v2'}))
+            self.assertEqual(gui.startup_action(root, package), 'setup')
+
+    def test_missing_environment_means_not_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, 'root')
+            setup.write_marker(root, 'v1')
+            self.assertFalse(setup.is_installed(root))
+
+    def test_successful_dry_free_run_writes_no_marker_but_real_marker_roundtrips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(setup.installed_version(tmp))
+            setup.write_marker(tmp, '20261213')
+            self.assertEqual(setup.installed_version(tmp), '20261213')
+
+    def test_launch_uses_pythonw_in_the_app_folder_without_a_console(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _ = self.installed(tmp)
+            scripts = setup.rag_bot_dir(root) / '.venv' / 'Scripts'
+            (scripts / 'pythonw.exe').write_text('')
+            with mock.patch.object(setup.subprocess, 'Popen') as popen:
+                setup.launch_services_app(root)
+            command = popen.call_args[0][0]
+            self.assertTrue(command[0].endswith('pythonw.exe'))
+            self.assertTrue(command[1].endswith('open_controls.py'))
+            self.assertEqual(popen.call_args[1]['cwd'], str(setup.rag_bot_dir(root)))
+
+    def test_shortcut_opens_the_app_directly(self):
+        lines = []
+        runner = setup.Runner(dry_run=True, say=lines.append)
+        setup.create_shortcut(runner, Path('C:/x'))
+        text = ' '.join(lines)
+        self.assertIn('pythonw.exe', text)
+        self.assertIn('open_controls.py', text)
+        self.assertNotIn('Controls.cmd', text)
+
+
 if __name__ == '__main__':
     unittest.main()

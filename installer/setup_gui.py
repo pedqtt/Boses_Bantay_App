@@ -88,9 +88,22 @@ class SetupWorker:
         put(('done', code))
 
 
-NAVY, ACCENT, ACCENT_DARK = '#16324F', '#2563EB', '#1D4ED8'
-WHITE, TEXT, MUTED, LINE, OK, BAD = '#FFFFFF', '#1F2937', '#6B7280', '#E5E7EB', '#15803D', '#B91C1C'
-FONT = 'Segoe UI'
+# The same palette and fonts as the Services App (services/chatbot/rag-bot/desktop_controls.py)
+BG, WHITE, TEXT, MUTED, BLUE = '#f3f6fa', '#ffffff', '#263c54', '#71849a', '#214b9a'
+GREEN, AMBER, RED, LINE = '#2f7650', '#9a6b1c', '#9b5045', '#dce5ef'
+FONT, SEMI = 'Segoe UI', 'Segoe UI Semibold'
+NAV = ('Welcome', 'Installing', 'Approve', 'Done')
+LOW_SPACE_GB = 20
+
+
+def startup_action(root, package, force_setup=False):
+    """'app' when this computer is already set up with this very package, else 'setup'."""
+    if force_setup or not setup.is_installed(root):
+        return 'setup'
+    version = setup.package_version(package)
+    if version and setup.installed_version(root) != version:
+        return 'setup'  # a newer setup package: run it again; finished steps are skipped
+    return 'app'
 
 
 class Installer:
@@ -100,22 +113,30 @@ class Installer:
         self.worker = None
         self.step_widgets = []
         self.window = tk.Tk()
-        self.window.title('Boses Bantay host setup')
-        self.window.configure(bg=WHITE)
-        self.window.minsize(640, 560)
-        self.center(680, 600)
+        self.window.title('BosesBantay Services App')
+        self.window.configure(bg=BG)
+        self.window.minsize(860, 640)
+        self.center(920, 700)
         self.window.protocol('WM_DELETE_WINDOW', self.on_close)
         self.style()
-        # fixed header band, the same on every screen
-        header = tk.Frame(self.window, bg=NAVY)
+        # header: same as the Services App
+        header = tk.Frame(self.window, bg=WHITE, highlightbackground=LINE, highlightthickness=1)
         header.pack(fill='x')
-        self.title_var, self.sub_var = tk.StringVar(), tk.StringVar()
-        tk.Label(header, textvariable=self.title_var, bg=NAVY, fg=WHITE, anchor='w',
-                 font=(FONT, 19, 'bold')).pack(fill='x', padx=28, pady=(22, 2))
-        tk.Label(header, textvariable=self.sub_var, bg=NAVY, fg='#BFD0E6', anchor='w', justify='left',
-                 wraplength=600, font=(FONT, 10)).pack(fill='x', padx=28, pady=(0, 20))
-        tk.Frame(self.window, bg=ACCENT, height=3).pack(fill='x')
-        self.body = ttk.Frame(self.window, style='Body.TFrame')
+        identity = tk.Frame(header, bg=WHITE)
+        identity.pack(side='left', padx=24, pady=17)
+        ttk.Label(identity, text='BosesBantay Services', style='Title.TLabel').pack(anchor='w')
+        ttk.Label(identity, text='Set up this computer to host the Services App.', style='Sub.TLabel').pack(anchor='w', pady=(3, 0))
+        self.badge = tk.Label(header, text='Ready to install', bg='#f2f5f9', fg=MUTED, font=(SEMI, 10), padx=12, pady=7)
+        self.badge.pack(side='right', padx=22)
+        # navigation strip showing where you are
+        navigation = tk.Frame(self.window, bg=WHITE, highlightbackground=LINE, highlightthickness=1)
+        navigation.pack(fill='x')
+        self.nav = {}
+        for name in NAV:
+            label = tk.Label(navigation, text=name, bg=WHITE, fg=MUTED, font=(SEMI, 10), padx=20, pady=11)
+            label.pack(side='left', padx=(14 if not self.nav else 0, 0), pady=4)
+            self.nav[name] = label
+        self.body = ttk.Frame(self.window, padding=(18, 14, 18, 14))
         self.body.pack(fill='both', expand=True)
         self.page = None
         self.show_welcome()
@@ -131,99 +152,134 @@ class Installer:
 
     def style(self):
         try:
-            look = ttk.Style()
-            look.theme_use('clam')  # the one built-in theme that allows custom colours everywhere
-            look.configure('Body.TFrame', background=WHITE)
-            look.configure('Body.TLabel', background=WHITE, foreground=TEXT, font=(FONT, 10))
+            look = ttk.Style(self.window)
+            look.theme_use('clam')
+            look.configure('TFrame', background=BG)
+            look.configure('Card.TFrame', background=WHITE)
+            look.configure('TLabel', background=BG, foreground=TEXT, font=(FONT, 10))
+            look.configure('Title.TLabel', background=WHITE, foreground=TEXT, font=(SEMI, 20))
+            look.configure('Sub.TLabel', background=WHITE, foreground=MUTED, font=(FONT, 9))
+            look.configure('Heading.TLabel', background=WHITE, foreground=TEXT, font=(SEMI, 15))
+            look.configure('CardTitle.TLabel', background=WHITE, foreground=TEXT, font=(SEMI, 11))
             look.configure('Muted.TLabel', background=WHITE, foreground=MUTED, font=(FONT, 9))
-            look.configure('Error.TLabel', background=WHITE, foreground=BAD, font=(FONT, 10, 'bold'))
-            look.configure('Big.TLabel', background=WHITE, foreground=TEXT, font=(FONT, 11, 'bold'))
-            look.configure('TEntry', fieldbackground=WHITE, bordercolor=LINE, padding=6)
-            look.configure('TButton', font=(FONT, 10), padding=(16, 8), background='#F3F4F6', foreground=TEXT,
-                           bordercolor=LINE, focuscolor=WHITE)
-            look.map('TButton', background=[('active', '#E5E7EB'), ('disabled', '#F9FAFB')])
-            look.configure('Primary.TButton', font=(FONT, 10, 'bold'), padding=(26, 9), background=ACCENT,
-                           foreground=WHITE, bordercolor=ACCENT)
-            look.map('Primary.TButton', background=[('active', ACCENT_DARK), ('disabled', '#93B4F5')],
-                     foreground=[('disabled', WHITE)])
-            look.configure('Accent.Horizontal.TProgressbar', troughcolor='#E5E7EB', background=ACCENT,
-                           bordercolor='#E5E7EB', lightcolor=ACCENT, darkcolor=ACCENT, thickness=10)
+            look.configure('Body.TLabel', background=WHITE, foreground=TEXT, font=(FONT, 10))
+            look.configure('Warn.TLabel', background=WHITE, foreground=AMBER, font=(SEMI, 9))
+            look.configure('Error.TLabel', background=WHITE, foreground=RED, font=(SEMI, 10))
+            look.configure('TButton', font=(SEMI, 9), padding=(12, 8))
+            look.configure('Primary.TButton', background=BLUE, foreground=WHITE)
+            look.map('Primary.TButton', background=[('active', '#173b80'), ('disabled', '#a8b6c8')],
+                     foreground=[('disabled', '#f1f4f8')])
+            look.configure('TEntry', fieldbackground=WHITE, padding=6)
+            look.configure('Blue.Horizontal.TProgressbar', troughcolor='#e8eef5', background=BLUE,
+                           bordercolor='#e8eef5', lightcolor=BLUE, darkcolor=BLUE)
         except tk.TclError:
             pass
 
+    def set_nav(self, name):
+        for label, widget in self.nav.items():
+            active = label == name
+            widget.configure(bg='#eaf1fb' if active else WHITE, fg=BLUE if active else MUTED)
+
+    def set_badge(self, text, fg=MUTED, bg='#f2f5f9'):
+        self.badge.configure(text=text, fg=fg, bg=bg)
+
     # ---------------------------------------------------------------- helpers
-    def new_page(self, title, subtitle=''):
-        self.title_var.set(title)
-        self.sub_var.set(subtitle)
+    def new_page(self, nav, badge=None):
+        self.set_nav(nav)
+        if badge:
+            self.set_badge(*badge)
         self.step_widgets = []
         if self.page is not None:
             self.page.destroy()
-        self.page = ttk.Frame(self.body, style='Body.TFrame')
+        self.page = ttk.Frame(self.body)
         self.page.pack(fill='both', expand=True)
         return self.page
 
-    def label(self, page, text='', style='Body.TLabel', **options):
-        widget = ttk.Label(page, text=text, style=style, wraplength=600, justify='left', **options)
-        widget.pack(anchor='w', padx=28, pady=(8, 0))
+    def card(self, page, expand=False):
+        card = tk.Frame(page, bg=WHITE, highlightbackground=LINE, highlightthickness=1)
+        card.pack(fill='both' if expand else 'x', expand=expand, pady=(0, 12))
+        return card
+
+    def label(self, parent, text='', style='Body.TLabel', pady=(8, 0), **options):
+        widget = ttk.Label(parent, text=text, style=style, wraplength=780, justify='left', **options)
+        widget.pack(anchor='w', padx=22, pady=pady)
         return widget
 
     def buttons(self, page, *items):
-        """items = (label, command, primary?) from left to right; they sit at the bottom right."""
-        tk.Frame(page, bg=LINE, height=1).pack(side='bottom', fill='x')
-        bar = ttk.Frame(page, style='Body.TFrame')
-        bar.pack(side='bottom', fill='x', padx=28, pady=16)
+        """items = (label, command, primary?) left to right, at the bottom right."""
+        bar = ttk.Frame(page)
+        bar.pack(side='bottom', fill='x', pady=(4, 0))
         made = []
         for label, command, *primary in reversed(items):
             button = ttk.Button(bar, text=label, command=command, style='Primary.TButton' if primary and primary[0] else 'TButton')
-            button.pack(side='right', padx=(10, 0))
+            button.pack(side='right', padx=(7, 0))
             made.append(button)
         return list(reversed(made))
 
-    def fact(self, page, symbol, title, text):
-        row = ttk.Frame(page, style='Body.TFrame')
-        row.pack(fill='x', padx=28, pady=(14, 0))
-        ttk.Label(row, text=symbol, style='Big.TLabel', width=3).pack(side='left', anchor='n')
-        column = ttk.Frame(row, style='Body.TFrame')
+    def fact(self, parent, title, text):
+        row = tk.Frame(parent, bg=WHITE)
+        row.pack(fill='x', padx=22, pady=(12, 0))
+        tk.Label(row, text='\u25CF', bg=WHITE, fg=BLUE, font=(FONT, 9)).pack(side='left', anchor='n', padx=(0, 10), pady=(3, 0))
+        column = tk.Frame(row, bg=WHITE)
         column.pack(side='left', fill='x', expand=True)
-        ttk.Label(column, text=title, style='Big.TLabel').pack(anchor='w')
-        ttk.Label(column, text=text, style='Muted.TLabel', wraplength=540, justify='left').pack(anchor='w')
+        ttk.Label(column, text=title, style='CardTitle.TLabel').pack(anchor='w')
+        ttk.Label(column, text=text, style='Muted.TLabel', wraplength=740, justify='left').pack(anchor='w')
 
     # ---------------------------------------------------------------- welcome
     def show_welcome(self):
-        page = self.new_page('Set up this computer as a host',
-                             'Installs everything the Boses Bantay Services App needs, then adds a shortcut to your desktop.')
-        self.fact(page, '\u25CF', 'Everything stays in one folder', 'Nothing else on this computer is changed or reused.')
-        self.fact(page, '\u25CF', 'The first install downloads the AI models', 'Several GB, so it can take a while. You need an internet connection.')
-        self.fact(page, '\u25CF', 'Windows may ask for permission', 'Choose Yes. Leave this window open until it says "All set".')
-        box = ttk.Frame(page, style='Body.TFrame')
-        box.pack(fill='x', padx=28, pady=(26, 0))
-        ttk.Label(box, text='Install folder', style='Big.TLabel').pack(anchor='w')
-        row = ttk.Frame(box, style='Body.TFrame')
-        row.pack(fill='x', pady=(6, 0))
+        page = self.new_page('Welcome', ('Ready to install', MUTED, '#f2f5f9'))
+        card = self.card(page)
+        self.label(card, 'Set up this computer as a host', 'Heading.TLabel', pady=(20, 0))
+        self.label(card, 'This installs everything the Services App needs, then opens it for you. '
+                         'A "Boses Bantay Services" shortcut is added to your desktop.', 'Muted.TLabel', pady=(4, 0))
+        self.fact(card, 'Everything stays in one folder', 'Nothing else on this computer is changed or reused.')
+        self.fact(card, 'The first install downloads the AI models', 'Several GB, so it can take a while. You need an internet connection.')
+        self.fact(card, 'Windows may ask for permission', 'Choose Yes, and leave this window open until it says "All set".')
+        self.label(card, 'Install folder', 'CardTitle.TLabel', pady=(22, 0))
+        row = tk.Frame(card, bg=WHITE)
+        row.pack(fill='x', padx=22, pady=(6, 0))
         self.folder_var = tk.StringVar(value=str(self.install_root))
         ttk.Entry(row, textvariable=self.folder_var, state='readonly').pack(side='left', fill='x', expand=True)
-        ttk.Button(row, text='Change...', command=self.choose_folder).pack(side='left', padx=(10, 0))
+        ttk.Button(row, text='Change...', command=self.choose_folder).pack(side='left', padx=(8, 0))
+        self.space_label = ttk.Label(card, text='', style='Muted.TLabel', wraplength=780, justify='left')
+        self.space_label.pack(anchor='w', padx=22, pady=(8, 20))
+        self.update_space()
         self.buttons(page, ('Cancel', self.window.destroy), ('Install', self.begin, True))
+
+    def update_space(self):
+        try:
+            free = setup.free_gb(self.install_root)
+        except OSError:
+            self.space_label.configure(text='')
+            return
+        if free < LOW_SPACE_GB:
+            self.space_label.configure(style='Warn.TLabel', text=f'Only {free:.0f} GB free on this drive. The install needs roughly {LOW_SPACE_GB} GB. '
+                                                                   'Choose a folder on another drive with Change... if you can.')
+        else:
+            self.space_label.configure(style='Muted.TLabel', text=f'{free:.0f} GB free on this drive.')
 
     def choose_folder(self):
         chosen = filedialog.askdirectory(title='Choose the install folder', initialdir=str(self.install_root.parent))
         if chosen:
             self.install_root = Path(chosen) / 'BosesBantay' if any(Path(chosen).iterdir()) else Path(chosen)
             self.folder_var.set(str(self.install_root))
+            self.update_space()
 
     # --------------------------------------------------------------- progress
     def begin(self):
         self.worker = SetupWorker(self.install_root, self.package, **self.flags)
-        page = self.new_page('Installing', 'This can take a while the first time. You can leave it running.')
+        page = self.new_page('Installing', ('Installing\u2026', AMBER, '#f9f1e3'))
+        card = self.card(page, expand=True)
+        self.label(card, 'Installing', 'Heading.TLabel', pady=(20, 0))
         self.status = tk.StringVar(value='Starting...')
         self.step_line = tk.StringVar(value='')
-        ttk.Label(page, textvariable=self.step_line, style='Big.TLabel').pack(anchor='w', padx=28, pady=(18, 0))
-        ttk.Label(page, textvariable=self.status, style='Muted.TLabel', wraplength=600, justify='left').pack(anchor='w', padx=28, pady=(2, 0))
-        self.bar = ttk.Progressbar(page, mode='indeterminate', style='Accent.Horizontal.TProgressbar')
-        self.bar.pack(fill='x', padx=28, pady=(14, 8))
+        self.label(card, textvariable=self.step_line, style='CardTitle.TLabel', pady=(10, 0))
+        self.label(card, textvariable=self.status, style='Muted.TLabel', pady=(2, 0))
+        self.bar = ttk.Progressbar(card, mode='indeterminate', style='Blue.Horizontal.TProgressbar')
+        self.bar.pack(fill='x', padx=22, pady=(14, 10))
         self.bar.start(15)
-        grid = ttk.Frame(page, style='Body.TFrame')
-        grid.pack(fill='x', padx=28, pady=(6, 0))
+        grid = tk.Frame(card, bg=WHITE)
+        grid.pack(fill='x', padx=22)
         for row, name in enumerate(setup.STEPS):
             mark = ttk.Label(grid, text='\u25CB', style='Muted.TLabel', width=3)
             mark.grid(row=row, column=0, sticky='w', pady=3)
@@ -231,10 +287,11 @@ class Installer:
             title.grid(row=row, column=1, sticky='w')
             self.step_widgets.append((mark, title))
         self.details_open = False
-        self.details_button = ttk.Button(page, text='Show details', command=self.toggle_details)
-        self.details_button.pack(anchor='w', padx=28, pady=(14, 0))
-        self.log = scrolledtext.ScrolledText(page, height=8, state='disabled', font=('Consolas', 9), wrap='word',
-                                             bg='#F9FAFB', relief='flat', borderwidth=1)
+        self.details_button = ttk.Button(card, text='Show details', command=self.toggle_details)
+        self.details_button.pack(anchor='w', padx=22, pady=(14, 0))
+        self.log_holder = card
+        self.log = scrolledtext.ScrolledText(card, height=8, state='disabled', font=('Consolas', 9), wrap='word',
+                                             bg='#f8fafc', relief='flat', borderwidth=1)
         self.last_was_progress = False
         self.stop_button = self.buttons(page, ('Cancel', self.on_cancel))[0]
         self.worker.start()
@@ -243,7 +300,7 @@ class Installer:
     def toggle_details(self):
         self.details_open = not self.details_open
         if self.details_open:
-            self.log.pack(fill='both', expand=True, padx=28, pady=8)
+            self.log.pack(fill='both', expand=True, padx=22, pady=(8, 16))
             self.details_button.config(text='Hide details')
         else:
             self.log.pack_forget()
@@ -264,11 +321,11 @@ class Installer:
             self.step_line.set(f'Step {n} of {total}: {setup.STEPS[n - 1]}')
         for index, (mark, title) in enumerate(self.step_widgets, start=1):
             if index < n:
-                mark.config(text='\u2713', foreground=OK)
+                mark.config(text='\u2713', foreground=GREEN)
                 title.config(foreground=TEXT, font=(FONT, 9))
             elif index == n:
-                mark.config(text='\u25B6', foreground=ACCENT)
-                title.config(foreground=ACCENT, font=(FONT, 9, 'bold'))
+                mark.config(text='\u25B6', foreground=BLUE)
+                title.config(foreground=BLUE, font=(SEMI, 9))
             else:
                 mark.config(text='\u25CB', foreground=MUTED)
                 title.config(foreground=MUTED, font=(FONT, 9))
@@ -318,21 +375,22 @@ class Installer:
     # ----------------------------------------------------------------- enroll
     def show_enroll(self, error):
         self.bar.stop()
-        page = self.new_page('Approve this computer',
-                             'Only staff-approved computers can host. Ask a System Administrator for a one-time code.')
-        self.label(page, 'In the Web Admin go to Services > Computers > Add computer and copy the code. '
-                         'It works for 15 minutes.', 'Muted.TLabel')
+        page = self.new_page('Approve', ('Needs approval', AMBER, '#f9f1e3'))
+        card = self.card(page)
+        self.label(card, 'Approve this computer', 'Heading.TLabel', pady=(20, 0))
+        self.label(card, 'Only staff-approved computers can host. In the Web Admin go to Services > Computers > Add computer '
+                         'and copy the one-time code. It works for 15 minutes.', 'Muted.TLabel', pady=(4, 0))
         if error:
-            self.label(page, error, 'Error.TLabel')
-        form = ttk.Frame(page, style='Body.TFrame')
-        form.pack(fill='x', padx=28, pady=(20, 0))
-        ttk.Label(form, text='Enrollment code', style='Big.TLabel').grid(row=0, column=0, sticky='w')
+            self.label(card, error, 'Error.TLabel', pady=(10, 0))
+        form = tk.Frame(card, bg=WHITE)
+        form.pack(fill='x', padx=22, pady=(18, 0))
+        ttk.Label(form, text='Enrollment code', style='CardTitle.TLabel').grid(row=0, column=0, sticky='w')
         self.code_var = tk.StringVar()
-        ttk.Entry(form, textvariable=self.code_var, width=40).grid(row=1, column=0, sticky='w', pady=(4, 14))
-        ttk.Label(form, text='Name for this computer', style='Big.TLabel').grid(row=2, column=0, sticky='w')
+        ttk.Entry(form, textvariable=self.code_var, width=34).grid(row=1, column=0, sticky='w', pady=(4, 14))
+        ttk.Label(form, text='Name for this computer', style='CardTitle.TLabel').grid(row=2, column=0, sticky='w')
         self.name_var = tk.StringVar(value=platform.node())
-        ttk.Entry(form, textvariable=self.name_var, width=40).grid(row=3, column=0, sticky='w', pady=(4, 0))
-        self.label(page, 'You can also skip this and enroll later in the app (Setup > This computer).', 'Muted.TLabel')
+        ttk.Entry(form, textvariable=self.name_var, width=34).grid(row=3, column=0, sticky='w', pady=(4, 0))
+        self.label(card, 'You can also skip this and enroll later in the app (Setup > This computer).', 'Muted.TLabel', pady=(14, 20))
         self.buttons(page, ('Skip for now', lambda: self.finish_enrollment(None)), ('Enroll', self.submit_enrollment, True))
 
     def submit_enrollment(self):
@@ -347,37 +405,49 @@ class Installer:
         self.rebuild_progress_after_enroll()
 
     def rebuild_progress_after_enroll(self):
-        page = self.new_page('Finishing', 'Almost done.')
+        page = self.new_page('Installing', ('Finishing\u2026', AMBER, '#f9f1e3'))
+        card = self.card(page, expand=True)
+        self.label(card, 'Finishing', 'Heading.TLabel', pady=(20, 0))
         self.status = tk.StringVar(value='Finishing...')
         self.step_line = tk.StringVar(value='')
-        ttk.Label(page, textvariable=self.status, style='Body.TLabel', wraplength=600, justify='left').pack(anchor='w', padx=28, pady=(20, 0))
-        self.bar = ttk.Progressbar(page, mode='indeterminate', style='Accent.Horizontal.TProgressbar')
-        self.bar.pack(fill='x', padx=28, pady=14)
+        self.label(card, textvariable=self.status, style='Muted.TLabel', pady=(6, 0))
+        self.bar = ttk.Progressbar(card, mode='indeterminate', style='Blue.Horizontal.TProgressbar')
+        self.bar.pack(fill='x', padx=22, pady=14)
         self.bar.start(15)
-        self.log = scrolledtext.ScrolledText(page, height=1)  # keeps write_log safe; never shown
+        self.log = scrolledtext.ScrolledText(card, height=1)  # keeps write_log safe; never shown
         self.last_was_progress = False
-        self.stop_button = ttk.Button(page)  # never shown
+        self.stop_button = ttk.Button(card)  # never shown
 
     # ------------------------------------------------------------------- done
     def show_done(self, ok):
         if ok:
-            page = self.new_page('All set', 'This computer is ready to host.')
-            ttk.Label(page, text='\u2713', foreground=OK, background=WHITE, font=(FONT, 54, 'bold')).pack(pady=(26, 0))
-            self.label(page, 'Open "Boses Bantay Services" (it is also on your desktop), then press Start all.', 'Body.TLabel')
-            self.buttons(page, ('Close', self.window.destroy), ('Open Boses Bantay Services', self.open_app, True))
+            page = self.new_page('Done', ('All set', GREEN, '#e6f2ec'))
+            card = self.card(page, expand=True)
+            tk.Label(card, text='\u2713', bg=WHITE, fg=GREEN, font=(SEMI, 48)).pack(pady=(40, 0))
+            self.label(card, 'All set', 'Heading.TLabel', pady=(6, 0))
+            self.label(card, 'Opening BosesBantay Services... You can also open it any time from the '
+                             '"Boses Bantay Services" shortcut on your desktop.', 'Muted.TLabel', pady=(6, 0))
+            self.buttons(page, ('Close', self.window.destroy), ('Open now', self.open_app, True))
+            self.window.after(1500, self.open_app)
         else:
-            page = self.new_page('Setup did not finish', 'Nothing is lost. Run setup again and finished steps are skipped.')
-            self.label(page, self.status.get(), 'Error.TLabel')
+            page = self.new_page('Done', ('Needs attention', RED, '#f5e8e5'))
+            card = self.card(page, expand=True)
+            self.label(card, 'Setup did not finish', 'Heading.TLabel', pady=(20, 0))
+            self.label(card, self.status.get(), 'Error.TLabel', pady=(8, 0))
+            self.label(card, 'Nothing is lost. Run setup again and finished steps are skipped.', 'Muted.TLabel', pady=(8, 20))
             self.buttons(page, ('Close', self.window.destroy), ('Open log folder', self.open_log_folder),
                          ('Try again', self.show_welcome, True))
 
     def open_app(self):
-        project = self.install_root / 'boses-bantay-mobile'
-        launcher = project / 'Boses Bantay Controls.cmd'
+        if getattr(self, 'opened', False):
+            return
+        self.opened = True
         try:
-            os.startfile(str(launcher), cwd=str(project))  # Windows only
-        except (AttributeError, OSError) as error:
+            setup.launch_services_app(self.install_root)
+        except (OSError, ValueError) as error:
+            self.opened = False
             messagebox.showinfo('Open the app', f'Open the "Boses Bantay Services" shortcut on your desktop.\n({error})')
+            return
         self.window.destroy()
 
     def open_log_folder(self):
@@ -398,7 +468,11 @@ def main(argv=None):
     parser.add_argument('--skip-models', action='store_true')
     parser.add_argument('--skip-tools', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--setup', action='store_true', help='show the setup even if this computer is already set up')
     args, _ = parser.parse_known_args(argv)
+    if not args.dry_run and startup_action(args.root, args.package, args.setup) == 'app':
+        setup.launch_services_app(args.root)  # already installed: just open the Services App
+        return 0
     Installer(args.root, args.package, skip_models=args.skip_models, skip_tools=args.skip_tools,
               dry_run=args.dry_run).run()
     return 0

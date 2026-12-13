@@ -494,14 +494,17 @@ def ensure_models(runner, root, gpu):
 
 
 def create_shortcut(runner, root):
-    project = Path(root) / 'boses-bantay-mobile'
-    launcher = project / 'Boses Bantay Controls.cmd'
+    """Desktop shortcut that opens the Services App directly (no console window)."""
+    folder = rag_bot_dir(root)
+    target = folder / '.venv' / 'Scripts' / 'pythonw.exe'
+    script = folder / 'open_controls.py'
     quote = lambda value: str(value).replace("'", "''")  # a user name may contain an apostrophe
-    script = ('$s=(New-Object -ComObject WScript.Shell).CreateShortcut('
-              f"(Join-Path ([Environment]::GetFolderPath('Desktop')) '{SHORTCUT_NAME}'));"
-              f"$s.TargetPath='{quote(launcher)}';$s.WorkingDirectory='{quote(project)}';"
-              "$s.Description='Boses Bantay Services App';$s.Save()")
-    runner.run(['powershell', '-NoProfile', '-Command', script], check=False)
+    command = ('$s=(New-Object -ComObject WScript.Shell).CreateShortcut('
+               f"(Join-Path ([Environment]::GetFolderPath('Desktop')) '{SHORTCUT_NAME}'));"
+               f"$s.TargetPath='{quote(target)}';$s.Arguments='\"{quote(script)}\"';"
+               f"$s.WorkingDirectory='{quote(folder)}';$s.IconLocation='{quote(target)},0';"
+               "$s.Description='Boses Bantay Services App';$s.Save()")
+    runner.run(['powershell', '-NoProfile', '-Command', command], check=False)
 
 
 def enroll(runner, root, code, name):
@@ -513,6 +516,66 @@ def enroll(runner, root, code, name):
     if result.returncode != 0:
         message = (result.stderr or result.stdout or '').strip().splitlines()
         raise SetupError(message[-1] if message else 'Enrollment failed.')
+
+
+MARKER_NAME = 'install-complete.json'
+DETACHED_PROCESS = 0x00000008
+
+
+def rag_bot_dir(root):
+    return Path(root) / 'boses-bantay-mobile' / 'services' / 'chatbot' / 'rag-bot'
+
+
+def package_version(package=HERE):
+    """Which build of the setup package this is ('' when unknown)."""
+    try:
+        data = json.loads((Path(package) / 'public-config.json').read_text(encoding='utf-8-sig'))
+        return str(data.get('package_version') or '')
+    except (OSError, ValueError, AttributeError):
+        return ''
+
+
+def marker_path(root):
+    return Path(root) / '.private' / MARKER_NAME
+
+
+def write_marker(root, version):
+    path = marker_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'package_version': version, 'installed_at': time.strftime('%Y-%m-%d %H:%M:%S')}), encoding='utf-8')
+
+
+def installed_version(root):
+    """The package version recorded when setup last finished, or None if setup never finished here."""
+    try:
+        return str(json.loads(marker_path(root).read_text(encoding='utf-8')).get('package_version') or '')
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def is_installed(root):
+    return marker_path(root).is_file() and (rag_bot_dir(root) / '.venv' / 'Scripts' / 'python.exe').is_file()
+
+
+def app_python(root):
+    """pythonw (no console window) from the app's own environment, else its python.exe."""
+    scripts = rag_bot_dir(root) / '.venv' / 'Scripts'
+    return scripts / 'pythonw.exe' if (scripts / 'pythonw.exe').is_file() else scripts / 'python.exe'
+
+
+def launch_services_app(root):
+    """Opens the Boses Bantay Services App (its own window) without tying it to this process."""
+    folder = rag_bot_dir(root)
+    subprocess.Popen([str(app_python(root)), str(folder / 'open_controls.py')], cwd=str(folder),
+                     creationflags=NOWIN | DETACHED_PROCESS, close_fds=True)
+
+
+def free_gb(path):
+    """Free space in GB on the drive that holds path (it need not exist yet)."""
+    folder = Path(path)
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    return shutil.disk_usage(folder).free / 1024 ** 3
 
 
 def default_root():
@@ -584,6 +647,8 @@ def run_setup(root, package=HERE, skip_models=False, skip_tools=False, skip_enro
                 except SetupError as problem:
                     error = str(problem)
                     say(f'Enrollment did not work: {error}')
+        if not dry_run:
+            write_marker(root, package_version(package))
         mark(7)
         say('\nDone. Open "Boses Bantay Services" on the desktop, then press Start all.')
         return 0
