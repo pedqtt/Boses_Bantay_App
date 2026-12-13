@@ -1,7 +1,7 @@
 # Mobile chatbot integration
 
 The resident `bot.tsx` screen now calls the same Python session/RAG engine as the
-Streamlit chat. The Cloudflare Worker is not redeployed or modified. The model is
+Streamlit chat. The mobile chatbot uses the Ollama RAG gateway; Cloudflare is not in its request path. The model is
 local Ollama Qwen3:8b; this integration still requires the laptop/model server.
 
 The greeting and six starter categories are imported from `menu_kb.json`. No

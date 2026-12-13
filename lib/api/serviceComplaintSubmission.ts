@@ -5,6 +5,19 @@ export type ServiceComplaintInput = {
   referenceNo: string; userId: string; category: { value: string; label: string };
   location: string; locationPin?: LocationPin | null; description: string; photoPaths: string[];
 };
+
+export async function allocateServiceComplaintReference(client: SupabaseClient): Promise<string> {
+  const { data, error } = await client.rpc("next_service_complaint_reference");
+  if (error) {
+    console.warn("[service-complaint] reference allocation failed", { code: error.code, message: error.message });
+    throw new Error("Hindi makakuha ng reference number para sa report. Pakisubukan muli.");
+  }
+  // The database sequence starts at SRV-000 and pads to at least 3 digits.
+  if (typeof data !== "string" || !/^SRV-\d{3,}$/.test(data)) {
+    throw new Error("Hindi wasto ang reference number. Pakisubukan muli.");
+  }
+  return data;
+}
 export function buildServiceComplaintRow(input: ServiceComplaintInput) {
   if (!input.userId || !input.referenceNo || !input.category.value || !input.location.trim() || !input.description.trim()) throw new Error("Kumpletuhin muna ang report bago ipasa.");
   if (input.locationPin && !parseLocationPin(input.locationPin)) throw new Error("Hindi wasto ang pin sa mapa. Piliin muli ang lokasyon.");

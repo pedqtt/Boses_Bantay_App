@@ -1,6 +1,6 @@
 # Ollama document RAG chatbot
 
-This separate Python chatbot uses Ollama qwen3:8b, nomic-embed-text (768 dimensions) and the existing Supabase project. It requires the local Ollama host to stay on. The hosted Cloudflare chatbot is unchanged.
+This local Python chatbot uses Ollama qwen3:4b by default (configurable with BB_CHAT_MODEL) and nomic-embed-text (768 dimensions) with Supabase. The mobile app and localhost Web Admin Documents page share the `rag_documents` index. The app does not call Cloudflare.
 
 Filename/page citations, code-only validation, keyword-first lookup, and the
 optional database search index are documented in [CITATIONS.md](CITATIONS.md).
@@ -9,14 +9,14 @@ optional database search index are documented in [CITATIONS.md](CITATIONS.md).
 
 1. Open the existing Supabase project SQL editor. Run schema.sql once. It creates only rag_documents and match_rag_documents plus their permissions/index. It does not replace documents or the existing search functions. An existing rag_documents table causes a transactional failure instead of overwriting it.
 2. Run verify_schema.sql. Expect a PASS notice with similarity 1 and remaining_verification_rows = 0. This is a synthetic vector database test, not a retrieval quality test. The temporary row is rolled back.
-3. In project settings, find the project URL under Data API and the legacy service_role key under API Keys. Save them privately in this directory's .env as SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY. Never use an EXPO_PUBLIC_ prefix or put this key in the mobile app. The service-role key bypasses RLS and is restricted to the trusted local Python backend. No credential is bundled with this folder.
+3. In project settings, find the project URL under Data API and the server-only service-role key under API Keys. Save them only as `BB_SUPABASE_URL` and `BB_SUPABASE_SERVICE_ROLE_KEY` in the shared local file `C:\Users\Paul Braganza\Downloads\BOSES BANTAY\.env`. Never use an EXPO_PUBLIC_ or VITE_ prefix for this key or put it in the mobile app. The service-role key bypasses RLS and is restricted to the trusted local Python backend. No credential is bundled with this folder.
 4. Stop here until Phase 2 verification is confirmed. Python dependencies and config.py belong to Phase 3.
 
 No public read policies are installed. Search is SECURITY INVOKER and executable only by service_role. Do not expose the local backend publicly without authentication and a separate access design.
 
 ## Phase 3
 
-From this folder, run `.\.venv\Scripts\python.exe verify_connections.py`. The environment is isolated in `.venv` and direct dependency versions are pinned in requirements.txt. To recreate it, run `python -m venv .venv`, then `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`. Store SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in the ignored local .env. Do not reuse Expo public variables for this privileged key. A failed check exits nonzero. Do not begin ingestion until both checks print OK.
+From this folder, run `.\.venv\Scripts\python.exe verify_connections.py`. The environment is isolated in `.venv` and direct dependency versions are pinned in requirements.txt. To recreate it, run `python -m venv .venv`, then `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`. Store `BB_SUPABASE_URL` and `BB_SUPABASE_SERVICE_ROLE_KEY` in the shared local `.env` file outside both repositories. The backend maps those names to its runtime settings. Do not reuse Expo public variables for this privileged key. A failed check exits nonzero. Do not begin ingestion until both checks print OK.
 
 ## Phase 4
 
@@ -67,7 +67,7 @@ This is an initial test on only seven sample/synthetic chunks, with five results
 
 ## Answer model upgrade
 
-On 24 October 2026 the answer model was changed at the user's request from qwen2.5:7b to qwen3:8b. config.py selects the new model and CHAT_THINK=False; the Ollama chat call explicitly sends think=False and renders only message.content. Download with `ollama pull qwen3:8b`. The old model is retained locally as a fallback, but is not selected automatically. nomic-embed-text, 768-dimensional vectors, Supabase schema and stored chunks are unchanged, so no re-ingestion is required. Restart a running Streamlit process after changing config.py to avoid Python's imported-module cache.
+The answer model now defaults to qwen3:4b for lower local inference latency; set BB_CHAT_MODEL in the shared environment file to choose another installed Ollama model. CHAT_THINK=False keeps generation out of reasoning mode. The mobile API can stream complete claims only after their retrieved source IDs are checked; the full response still passes the existing citation/schema validation before it is saved. The transcription helper continues using its separately configured VOICE_LLM_MODEL. Download the default with `ollama pull qwen3:4b`. The existing Nomic/768-dimensional chunks and Supabase schema remain unchanged, so no re-ingestion is required. Restart a running Streamlit process after changing config.py to avoid Python's imported-module cache.
 
 Run `.\.venv\Scripts\python.exe verify_model.py` for English, Tagalog, Taglish and unknown-answer smoke checks against the synthetic fixtures. This checks documented values and citation locations, not comprehensive naturalness or semantic grounding. It saves results in ignored .private/model_smoke.json. The initial Phase 6 retrieval scores do not measure the new answer model; previous false-refusal results in EVALUATION.md are historical qwen2.5:7b observations.
 
@@ -102,3 +102,7 @@ The current local UI/CLI use bilingual category/topic data from menu_kb.json and
 ## Session memory
 
 The default UI/CLI entry point is now session_chat.stream_session_message. It loads/saves one per-chat session on every message, keeps eight minimized turns and navigation state, resolves follow-ups without a routing model, supports reset/new chat and 30-minute idle expiry, and passes safe recent context into the same generation call. Development defaults to an in-memory store; BB_SESSION_BACKEND=sqlite enables private restart-persistent storage. See SESSION_MEMORY.md for fields, privacy behavior, CLI/platform integration, concurrency, verified results and production limits.
+
+## Hosted website status checks
+
+The local desktop controls own service start/stop. They start ngrok without a hard-coded hostname and save the account-assigned public HTTPS URL into the shared local `.env`. The Web Admin’s read-only `/status` request uses the signed-in staff Supabase session; no separate connection key is needed. For a Vercel deployment, set `VITE_LOCAL_STATUS_ENDPOINT` to the ngrok account’s public HTTPS URL, and add the exact website origin to `BB_WEB_ADMIN_ORIGINS` on the laptop. The gateway and tunnel must remain running for remote status and transcription. The mobile chatbot is served by the local Ollama gateway. No Cloudflare Worker is required for mobile chat.

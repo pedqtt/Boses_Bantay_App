@@ -7,13 +7,19 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from urllib.parse import urlparse
 
-from dotenv import dotenv_values
-from start_all import BACKEND, PROJECT, voice_settings
+from dotenv import set_key
+
+from shared_config import load_runtime_config, shared_env_path
+from start_all import BACKEND, PROJECT, read_url, voice_settings
 from dashboard_logs import DashboardLogs
 from expo_connection import expo_connection, qr_png
+import node_agent
+import pool_tunnel
 from datetime import datetime, timezone, timedelta
+
 
 SNAPSHOT_SCRIPT = r'''
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -65,9 +71,15 @@ class ServiceController:
         self.lock = threading.RLock()
         self.private = BACKEND / '.private'
         self.private.mkdir(exist_ok=True)
+        self._ngrok_binary_checked=False
+        self._ngrok_binary_path=None
+        # Phase 3: approved computers share one public address (Ngrok pooling).
+        self.pool=pool_tunnel.PoolSupervisor(join=lambda:self.start('ngrok',by_supervisor=True),
+                                             leave=lambda:self.stop('ngrok',by_user=False),
+                                             is_joined=self.ngrok_running)
 
     def settings(self):
-        return dotenv_values(BACKEND / '.env')
+        return load_runtime_config()
 
     def services(self):
         env = self.settings()
@@ -75,11 +87,141 @@ class ServiceController:
         ollama = urlparse(env.get('OLLAMA_HOST') or 'http://localhost:11434')
         return [
             Service('expo','Expo','Mobile app development server',8081,'http://127.0.0.1:8081/status'),
-            Service('api','Chatbot API','Shared chat and transcription address',8503,'http://127.0.0.1:8503/health'),
+            Service('api','Chatbot API','Chat and voice gateway for the mobile app',8503,'http://127.0.0.1:8503/health'),
+            Service('ngrok','Ngrok tunnel','Public HTTPS access to this laptop gateway',4040,'http://127.0.0.1:4040/api/tunnels'),
             Service('whisper','Whisper','Audio transcription worker',voice.port or 8000,'http://127.0.0.1:'+str(voice.port or 8000)+'/health'),
             Service('ollama','Ollama','Local AI models for chat and report helpers',ollama.port or 11434,(env.get('OLLAMA_HOST') or 'http://localhost:11434').rstrip('/')+'/api/tags'),
         ]
 
+    def ngrok_binary(self):
+        if self._ngrok_binary_checked:
+            return self._ngrok_binary_path
+        self._ngrok_binary_checked=True
+        candidates=[]
+        local=Path(os.environ.get('LOCALAPPDATA',''))
+        programs=Path(os.environ.get('PROGRAMFILES','C:/Program Files'))
+        home=Path(os.environ.get('USERPROFILE',''))
+
+        # Resolve the actual executable from the registered MSIX package.
+        # PATH may point to a zero-byte WindowsApps execution alias instead.
+        powershell=Path(os.environ.get('SystemRoot','C:/Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
+        command="$pkg=Get-AppxPackage -Name 'ngrok.ngrok' | Sort-Object Version -Descending | Select-Object -First 1; if ($pkg) { Join-Path $pkg.InstallLocation 'ngrok.exe' }"
+        try:
+            result=subprocess.run([str(powershell),'-NoProfile','-NonInteractive','-Command',command],
+                capture_output=True,text=True,encoding='utf-8-sig',timeout=8,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+            if result.returncode==0 and result.stdout.strip():
+                candidates.append(Path(result.stdout.strip().splitlines()[-1]))
+        except (OSError,subprocess.SubprocessError):
+            pass
+
+        found=shutil.which('ngrok')
+        candidates.extend([
+            local/'Microsoft/WinGet/Links/ngrok.exe',
+            local/'Programs/ngrok/ngrok.exe',
+            programs/'ngrok/ngrok.exe',
+            home/'scoop/apps/ngrok/current/ngrok.exe',
+        ])
+        if found:candidates.append(Path(found))
+        seen=set()
+        for candidate in candidates:
+            try:
+                key=str(candidate).casefold()
+                if key in seen:continue
+                seen.add(key)
+                if candidate.is_file() and candidate.stat().st_size>1024:
+                    self._ngrok_binary_path=candidate.resolve()
+                    return self._ngrok_binary_path
+            except OSError:
+                pass
+        return None
+
+    def ngrok_config(self):
+        local=Path(os.environ.get('LOCALAPPDATA',''))
+        home=Path(os.environ.get('USERPROFILE',''))
+        candidates=[local/'ngrok/ngrok.yml',home/'.config/ngrok/ngrok.yml',Path(os.environ.get('APPDATA',''))/'ngrok/ngrok.yml']
+        return next((path for path in candidates if path.is_file()),None)
+
+    def ngrok_authenticated(self):
+        if os.environ.get('NGROK_AUTHTOKEN'):return True
+        path=self.ngrok_config()
+        if not path:return False
+        try:return bool(re.search(r'^\s*authtoken\s*:\s*[^\s#]+',path.read_text(encoding='utf-8-sig'),re.M|re.I))
+        except OSError:return False
+
+    def ngrok_public_url(self):
+        body=read_url('http://127.0.0.1:4040/api/tunnels')
+        if not body:return ''
+        try:
+            tunnels=json.loads(body).get('tunnels',[])
+            for tunnel in tunnels:
+                address=str((tunnel.get('config') or {}).get('addr') or '')
+                public=str(tunnel.get('public_url') or '').rstrip('/')
+                if address.endswith(':8503') and public.startswith('https://'):
+                    return public
+            return ''
+        except (ValueError,AttributeError):return ''
+
+    def ngrok_running(self):
+        service=next(s for s in self.services() if s.id=='ngrok')
+        return bool(self.status(service,self.snapshot())['running'])
+
+    def pooled_ngrok(self,executable):
+        """Pooled ngrok command for an enrolled computer, or None when not enrolled."""
+        try:
+            agent=node_agent.NodeAgent.from_config()
+            if not agent.enrolled:return None
+            bootstrap=agent.bootstrap()
+            return pool_tunnel.pooled_command(executable,bootstrap,self.private/'ngrok-agent.log',self.ngrok_authenticated())
+        except (node_agent.NodeError,pool_tunnel.PoolError) as error:
+            raise RuntimeError(str(error)) from None
+
+    def pool_update(self,health):
+        """Called with each heartbeat: join or leave the shared address. Returns the pool state."""
+        try:
+            if not node_agent.NodeAgent.from_config().enrolled:return 'not-enrolled'
+        except node_agent.NodeError:return 'not-enrolled'
+        return self.pool.update(health)
+
+    def save_ngrok_endpoint(self,url):
+        env_file=shared_env_path()
+        set_key(str(env_file),'BB_MOBILE_API_URL',url)
+        set_key(str(env_file),'BB_WHISPER_API_URL',url)
+        return url
+
+    def setup_checks(self):
+        env=self.settings();checks=[]
+        def add(name,ready,detail):checks.append({'name':name,'ready':bool(ready),'detail':detail})
+        node=shutil.which('node')
+        expo_ready=bool(node and (PROJECT/'node_modules/expo/bin/cli').is_file())
+        add('Node.js / Expo',expo_ready,'Ready' if expo_ready else 'Install Node.js and the app dependencies.')
+        add('Chatbot Python environment',(BACKEND/'.venv/Scripts/python.exe').is_file(),'Ready' if (BACKEND/'.venv/Scripts/python.exe').is_file() else 'Create the rag-bot virtual environment and install requirements.txt.')
+        try:directory,python=voice_settings(env);voice_ready=(directory/'app.py').is_file() and python.is_file()
+        except Exception:voice_ready=False
+        add('Whisper files and Python',voice_ready,'Ready' if voice_ready else 'Check BB_WHISPER_SERVICE_DIR and the Whisper virtual environment.')
+        ollama=shutil.which('ollama') or str(Path(os.environ.get('LOCALAPPDATA',''))/'Programs/Ollama/ollama.exe')
+        ollama_exists=Path(ollama).is_file()
+        add('Ollama',ollama_exists,'Ready' if ollama_exists else 'Install Ollama to use local AI services.')
+        host=(env.get('OLLAMA_HOST') or 'http://127.0.0.1:11434').rstrip('/')
+        tags=read_url(host+'/api/tags');models=[]
+        if tags:
+            try:models=[item.get('name','') for item in json.loads(tags).get('models',[])]
+            except (ValueError,AttributeError):models=[]
+        required=[env.get('CHAT_MODEL') or 'qwen3:4b',env.get('CHAT_EMBED_MODEL') or 'nomic-embed-text']
+        missing=[name for name in required if not any(model==name or model==name+':latest' for model in models)]
+        add('Ollama models',bool(tags) and not missing,'Installed' if tags and not missing else ('Missing: '+', '.join(missing) if tags else 'Start Ollama to check the configured chat and embedding models.'))
+        db_ready=bool(env.get('SUPABASE_URL') and env.get('SUPABASE_SERVICE_ROLE_KEY'))
+        add('Supabase backend',db_ready,'Configured' if db_ready else 'Set the Supabase URL and server key in the shared .env.')
+        key_ready=len(env.get('RAG_API_KEY',''))>=24
+        add('Mobile gateway key',key_ready,'Configured' if key_ready else 'Set BB_MOBILE_API_KEY in the shared .env.')
+        mobile_endpoint=env.get('EXPO_PUBLIC_RAG_API_URL','').rstrip('/')
+        voice_endpoint=env.get('EXPO_PUBLIC_WHISPER_API_URL','').rstrip('/')
+        endpoint_ready=(mobile_endpoint.startswith('https://') and mobile_endpoint==voice_endpoint)
+        add('Public HTTPS endpoint',endpoint_ready,'Configured: '+mobile_endpoint if endpoint_ready else 'Start the internet tunnel to configure the account endpoint for mobile and voice.')
+        binary=self.ngrok_binary();authenticated=self.ngrok_authenticated()
+        add('Ngrok app',bool(binary),'Installed' if binary else 'Not installed. Use the official download link below.')
+        add('Ngrok account token',authenticated,'Configured' if authenticated else 'Not configured. Add your token locally with ngrok config add-authtoken.')
+        return checks
     def powershell(self, script, env=None):
         executable = Path(os.environ.get('SystemRoot','C:/Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
         result = subprocess.run([str(executable),'-NoProfile','-NonInteractive','-Command',script],
@@ -102,6 +244,9 @@ class ServiceController:
                 normalized(PROJECT/'node_modules/expo/bin/cli') in command or
                 (normalized(PROJECT/'node_modules/@expo/cli') in command)
             ) and bool(re.search(r'\bstart\b', command))
+        if service.id == 'ngrok':
+            executable=self.ngrok_binary()
+            return bool(executable and name=='ngrok.exe' and normalized(executable) in command and re.search(r'\bhttp\b',command) and re.search(r'\b8503\b',command) and normalized(self.private/'ngrok-agent.log') in command)
         if service.id == 'api':
             return name in {'python.exe','pythonw.exe'} and normalized(BACKEND) in command and bool(re.search(r'\bmobile_api\.py\b',command))
         if service.id == 'launcher':
@@ -145,7 +290,7 @@ class ServiceController:
         if owners: return {'label':'Port in use by another process','running':False,'targets':[]}
         return {'label':'Stopped','running':False,'targets':[]}
 
-    def start(self, service_id):
+    def start(self, service_id, expo_mode='lan', by_supervisor=False):
         with self.lock:
             service = next(s for s in self.services() if s.id == service_id)
             state = self.status(service,self.snapshot())
@@ -154,7 +299,24 @@ class ServiceController:
             env = os.environ.copy(); settings = self.settings(); cwd = PROJECT
             env['PYTHONUNBUFFERED']='1'
             key = settings.get('RAG_API_KEY') or ''
-            if service_id == 'api':
+            pooled=None
+            if service_id == 'ngrok':
+                executable=self.ngrok_binary()
+                if not executable: raise RuntimeError('Ngrok is not installed. Download the Windows agent from https://ngrok.com/downloads/windows, then reopen this dashboard.')
+                if not by_supervisor: self.pool.resume()
+                pooled=self.pooled_ngrok(executable)
+                if pooled:
+                    # Enrolled computer: join the barangay's shared address with the
+                    # token from Supabase Vault (this process's environment only).
+                    arguments,extra_env,shared_url=pooled
+                    env.update(extra_env)
+                    if not pool_tunnel.gateway_healthy():
+                        return 'This computer will join the shared address automatically once the Chatbot API is ready.'
+                else:
+                    if not self.ngrok_authenticated(): raise RuntimeError('Ngrok is installed but not linked to your account. Run ngrok config add-authtoken locally in Command Prompt; do not paste the token into this chat.')
+                    arguments=[str(executable),'http','8503','--log',str(self.private/'ngrok-agent.log'),'--log-format','json']
+                cwd=BACKEND
+            elif service_id == 'api':
                 if len(key)<24: raise RuntimeError('Configure RAG_API_KEY in the private backend .env first.')
                 for k,v in settings.items():
                     if v is not None: env[k] = v
@@ -177,16 +339,31 @@ class ServiceController:
             else:
                 node = shutil.which('node')
                 if not node: raise RuntimeError('Node.js is not installed or is missing from PATH.')
-                arguments = [node,str(PROJECT/'node_modules/expo/bin/cli'),'start','--lan','--port',str(service.port),'--max-workers','2']
+                mode=(expo_mode or 'lan').strip().lower()
+                if mode not in {'lan','tunnel'}: raise ValueError('Expo mode must be lan or tunnel.')
+                arguments = [node,str(PROJECT/'node_modules/expo/bin/cli'),'start',f'--{mode}','--port',str(service.port),'--max-workers','2']
                 for k in ['EXPO_PUBLIC_RAG_API_URL','EXPO_PUBLIC_RAG_API_KEY','REACT_NATIVE_PACKAGER_HOSTNAME','EXPO_PACKAGER_PROXY_URL']:
                     env.pop(k,None)
             with (self.private/f'control-{service_id}.log').open('ab') as log:
                 process=subprocess.Popen(arguments,cwd=cwd,env=env,stdout=log,stderr=log,creationflags=subprocess.CREATE_NO_WINDOW)
             self.record_event(service_id,f'Start requested; PID {process.pid}.')
+            if service_id=='ngrok':
+                for _ in range(48):
+                    public_url=self.ngrok_public_url()
+                    if public_url:
+                        self.save_ngrok_endpoint(public_url)
+                        self.record_event(service_id,'Tunnel ready; local mobile endpoint values updated.')
+                        if pooled: return f'This computer joined the shared address {public_url}. Residents are served by whichever approved computers are online.'
+                        return f'Public tunnel connected at {public_url}. Mobile, voice and the website status check now use this account endpoint. Restart Expo if it was already running so it reloads the updated URL.'
+                    time.sleep(0.25)
+                return 'Ngrok did not publish an HTTPS URL for port 8503. Check the Ngrok logs and account connection.'
             return service.title+' is starting. Its status will update shortly.'
 
-    def stop(self, service_id):
+    def stop(self, service_id, by_user=True):
         with self.lock:
+            # An operator stopping the tunnel keeps this computer out of the
+            # shared address until they start it again.
+            if service_id=='ngrok' and by_user: self.pool.pause()
             service = next(s for s in self.services() if s.id == service_id)
             targets = self.targets(service,self.snapshot())
             if not targets: return service.title+' is already stopped (or not managed by this project).'
@@ -205,9 +382,13 @@ class ServiceController:
             raise RuntimeError('A process changed before shutdown and was left alone. Refresh the panel and try again.')
         return title+' stopped.'
 
-    def start_all(self):
+    def start_all(self, expo_mode='lan'):
         with self.lock:
-            return [self.start(key) for key in ['ollama','whisper','api','expo']]
+            messages=[]
+            for key in ['ollama','whisper','api','ngrok','expo']:
+                try: messages.append(self.start(key,expo_mode=expo_mode) if key=='expo' else self.start(key))
+                except Exception as error: messages.append(next(s.title for s in self.services() if s.id==key)+': '+str(error))
+            return messages
 
     def stop_all(self):
         with self.lock:
@@ -217,7 +398,7 @@ class ServiceController:
             launcher=Service('launcher','Startup launcher','',0,'')
             targets=self.targets(launcher,self.snapshot())
             if targets: messages.append(self.stop_targets(targets,launcher.title))
-            for key in ['expo','api','whisper','ollama']:
+            for key in ['expo','ngrok','api','whisper','ollama']:
                 try: messages.append(self.stop(key))
                 except Exception as error: messages.append(str(error))
             return messages

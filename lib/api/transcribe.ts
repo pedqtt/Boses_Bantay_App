@@ -1,13 +1,15 @@
 import type { ReportFieldKey } from "@/lib/reportQuestions";
 import { File } from "expo-file-system";
-import { isSpeechConfigured, speechBackend } from "@/lib/api/speechBackend";
+import { isSpeechConfigured, speechKey } from "@/lib/api/speechBackend";
+import { RetryableGatewayError, isTunnelFailure, withGatewayRetry } from "@/lib/api/gatewayUrl";
+import { gatewayHeaders } from "@/lib/api/gatewayAuth";
 
 export const isWhisperConfigured = isSpeechConfigured;
 export type TranscribeResult = { text: string };
 
 /** Upload the real recording to the same base URL/key as the chatbot. */
 export async function transcribeVoiceReport(audioUri: string, field?: ReportFieldKey): Promise<TranscribeResult> {
-  const { url, key } = speechBackend();
+  const key = speechKey();
   const formData = new FormData();
   const audioFile = new File(audioUri);
   if (!audioFile.exists || audioFile.size <= 0) {
@@ -19,12 +21,23 @@ export async function transcribeVoiceReport(audioUri: string, field?: ReportFiel
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5 * 60 * 1000);
   try {
-    const response = await fetch(`${url}/transcribe`, {
-      method: "POST", body: formData, signal: controller.signal,
-      headers: key ? { "X-API-Key": key } : undefined,
+    const headers = await gatewayHeaders(key);
+    const response = await withGatewayRetry(async (url) => {
+      try {
+        const result = await fetch(`${url}/transcribe`, { method: "POST", body: formData, signal: controller.signal, headers });
+        if (isTunnelFailure(result.status, result.headers.get("ngrok-error-code"))) {
+          throw new RetryableGatewayError("Walang naka-online na transcription server ngayon. Subukan po muli mamaya.");
+        }
+        return result;
+      } catch (error) {
+        if (error instanceof TypeError && !controller.signal.aborted) {
+          throw new RetryableGatewayError("Hindi maabot ang transcription server. Pakisuri ang internet at subukan muli.");
+        }
+        throw error;
+      }
     });
     if (!response.ok) {
-      if (response.status === 401) throw new Error("Hindi tugma ang API key ng server. Kontakin po ang admin ng app.");
+      if (response.status === 401) throw new Error("Mag-sign in muli para magamit ang voice report.");
       if (response.status === 404) throw new Error("Hindi updated ang transcription endpoint. Buksan muli ang Start Boses Bantay.");
       if (response.status === 413) throw new Error("Masyadong malaki ang recording. Subukan pong mag-record ng mas maikli.");
       if (response.status === 422 || response.status === 415 || response.status === 400) throw new Error("Hindi mabasa ang recording. Subukan pong mag-record muli.");

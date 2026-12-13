@@ -31,6 +31,7 @@ class ChatState:
     opened: bool = False
     last_answer: str = ''
     last_sources: tuple = ()
+    last_related_topics: list = field(default_factory=list)
     trail: list = field(default_factory=list)
 
     @property
@@ -67,6 +68,8 @@ class MenuDecision:
     language: str = 'taglish'
     mode: str = 'concise'
     sources: tuple = ()
+    suggestions: tuple = ()
+    intent: str = 'in_scope_question'
 
 
 def load_kb(path=None):
@@ -129,7 +132,7 @@ def find_topic(kb, state):
 
 
 def push(state):
-    state.trail.append({key: getattr(state, key) for key in ['current_step', 'selected_category', 'selected_topic', 'selected_detail', 'last_answer', 'last_sources', 'last_answer_topic_id']})
+    state.trail.append({key: getattr(state, key) for key in ['current_step', 'selected_category', 'selected_topic', 'selected_detail', 'last_answer', 'last_sources', 'last_answer_topic_id', 'last_related_topics']})
     state.trail[:] = state.trail[-16:]
 
 
@@ -201,7 +204,7 @@ def update_language(message, state, kb):
         state.language = 'english'
 
 
-def answer_decision(message, state, kb, topic=None, detail=None, direct=False, category=None):
+def answer_decision(message, state, kb, topic=None, detail=None, direct=False, category=None, intent=None):
     push(state)
     if category:
         state.selected_category = category['id']
@@ -218,12 +221,51 @@ def answer_decision(message, state, kb, topic=None, detail=None, direct=False, c
         query = message
         if state.selected_topic and not best_matches([find_topic(kb, state)], message):
             query += '\nCurrent topic: ' + localized(find_topic(kb, state)['name'], state.language)
+        chosen_detail = next((item for item in kb['details'] if item['id'] == state.selected_detail), None)
+        if chosen_detail and is_context_followup(message):
+            query += '\nCurrent detail: ' + localized(chosen_detail['name'], state.language)
     else:
         name = localized(find_topic(kb, state)['name'], state.language)
         chosen = detail or next((d for d in kb['details'] if d['id'] == state.selected_detail), None)
         query = localized(kb['detail_query'], state.language).format(topic=name, detail=localized(chosen['name'], state.language)) if chosen else localized(kb['overview_query'], state.language).format(topic=name)
     mode = 'guide' if (detail and detail['mode'] == 'guide') or any(phrase_in(x, message) for x in kb['step_triggers']) else 'concise'
-    return MenuDecision('answer', query=query, language=state.language, mode=mode)
+    return MenuDecision('answer', query=query, language=state.language, mode=mode, intent=intent or ('follow_up' if is_context_followup(message) else 'in_scope_question'))
+
+
+def classify_intent(message, state, kb=None):
+    """Fast local intent check; never calls an LLM or a service."""
+    kb = kb or load_kb()
+    text = normalized(message)
+    social = {normalized(x) for key in ('greeting', 'thanks', 'goodbye') for x in kb['commands'].get(key, [])}
+    social.update({'who are you', 'what are you', 'sino ka', 'ano ka', 'how are you', 'kumusta ka'})
+    if text in social:
+        return 'chitchat'
+    if is_context_followup(message) or (state.current_step == 'topics' and re.search(r'\b(?:second|2nd|pangalawa|yung pangalawa)\b', text)):
+        return 'follow_up'
+    categories = [*kb['categories']]
+    topics = [topic for category in categories for topic in category['topics']]
+    details = kb['details']
+    if best_matches(categories, message) or best_matches(topics, message) or best_matches(details, message):
+        return 'in_scope_question' if ('?' in message or len(text.split()) > 1) else 'ambiguous'
+    if any(phrase_in(term, message) for term in kb.get('scope_terms', [])):
+        return 'in_scope_question'
+    # Obvious out-of-domain requests get a short scope response. Unfamiliar
+    # questions with barangay context are still sent to retrieval, not rejected.
+    if re.search(r'\b(?:write|generate|make me|debug|code|programming|poem|song lyrics|movie review|homework|trivia|recipe|weather forecast)\b', text):
+        return 'out_of_scope'
+    if re.search(r'\b(?:barangay|barangay hall|tanod|lupon|clearance|permit|reklamo|sumbong|ingay|maingay|hayop|aso|health center|tulong|opisyal|hotline|emergency|purok|community)\b', text):
+        return 'in_scope_question'
+    return 'ambiguous' if len(text.split()) <= 2 or not re.search(r'\b(?:what|how|where|when|who|why|can|does|is|ano|anong|paano|saan|kailan|sino|magkano|may)\b', text) else 'out_of_scope'
+
+
+def is_context_followup(message):
+    text = normalized(message)
+    # Conversational references only, never file-specific facts or answers.
+    if re.fullmatch(r'(?:(?:can you|could you|please|paki) )?(?:explain|elaborate|clarify|explain more|tell me more|more details|what next|whats next|ano pa|why|bakit|bakit naman|bakit ganon|bakit ganoon|paliwanag|paliwanag pa|pakilinaw|linawin|dagdag detalye)(?: (?:please|po|naman|pa|about that|on that))?', text):
+        return True
+    references = r'\b(?:that|those|this|it|them|ito|iyan|yan|iyon|yun|niyan|nito|noon|ganyan|ganon|ganoon|doon|dun|nabanggit|sinabi)\b'
+    followup = r'\b(?:why|how|what if|what about|what happens|what next|and then|next|explain|clarify|elaborate|mean|means|bakit|paano|ano naman|sunod|ibig sabihin|paliwanag|linawin|kung|pwede|puwede)\b'
+    return bool(re.search(references, text) and re.search(followup, text))
 
 
 def handle_message(message, state, kb=None):
@@ -234,6 +276,24 @@ def handle_message(message, state, kb=None):
     first = not state.opened
     state.opened = True
     update_language(message, state, kb)
+    intent = classify_intent(message, state, kb)
+    greeting_words = {normalized(x) for x in kb['commands']['greeting']}
+    casual_greeting = text in greeting_words or bool(re.fullmatch(r'(?:hi|hello|hey|kumusta|kamusta|uy|bossing|bro|boss|good morning|good afternoon|good evening)(?:[!. ,]+(?:bossing|bro|boss|po|lods|mam|sir))*[!. ]*', text))
+    greeting_prefix = r'^(?:hi|hello|hey|kumusta|kamusta|uy|bossing|bro|boss|good morning|good afternoon|good evening)(?:[!., ]+(?:bossing|bro|boss|po|lods|mam|sir))*[!., ]*'
+    greeting_match = re.match(greeting_prefix, text)
+    if greeting_match and len(text[greeting_match.end():].strip()) >= 4:
+        remainder = message[greeting_match.end():].strip(' ,.!')
+        # Keep the question intact; greeting words never make it an out-of-scope request.
+        message = remainder
+        text = normalized(message)
+        update_language(message, state, kb)
+    if casual_greeting and text not in greeting_words:
+        state.current_step = state.current_step or 'categories'
+        prompt = {'english': 'Hi! What barangay service or concern can I help you with?', 'tagalog': 'Kumusta po! Anong serbisyo o concern sa barangay ang maitutulong ko?', 'taglish': 'Hello bossing! Anong barangay service o concern ang gusto mong itanong?'}[state.language]
+        return MenuDecision('menu', prompt + '\n\n' + localized(kb['closing'], state.language), language=state.language)
+    if text in {'who are you', 'what are you', 'sino ka', 'ano ka'}:
+        answers = {'english': "I'm Barangay-Bot. I can look up information in the available barangay documents. What would you like to know?", 'tagalog': 'Ako ang Barangay-Bot. Makakatulong akong maghanap ng impormasyon sa mga dokumento ng barangay. Ano po ang gusto ninyong malaman?', 'taglish': 'Ako ang Barangay-Bot. Puwede akong maghanap sa available barangay documents. Ano ang gusto mong malaman?'}
+        return MenuDecision('chitchat', answers[state.language], language=state.language, intent='chitchat')
     for social in ['thanks', 'goodbye']:
         if text in {normalized(x) for x in kb['commands'][social]}:
             return MenuDecision('menu', localized(kb['social'][social], state.language) + '\n\n' + localized(kb['back_option'], state.language), language=state.language)
@@ -250,6 +310,7 @@ def handle_message(message, state, kb=None):
     if text in {normalized(x) for x in kb['commands']['menu']}:
         push(state)
         state.current_step, state.selected_category, state.selected_topic, state.selected_detail = 'categories', None, None, None
+        state.last_related_topics = []
         return MenuDecision('menu', category_menu(kb, state, greeting=first, initial=first), language=state.language)
     if text in {normalized(x) for x in kb['commands']['greeting']} and not first:
         if find_topic(kb, state):
@@ -265,6 +326,18 @@ def handle_message(message, state, kb=None):
 
     category = find_category(kb, state)
     topic = find_topic(kb, state)
+    ordinal = re.search(r'\b(?:second|2nd|pangalawa|yung pangalawa|first|1st|una|yung una)\b', text)
+    if state.current_step == 'answer' and state.last_related_topics and ordinal:
+        index = 1 if ordinal.group(0) in {'second','2nd','pangalawa','yung pangalawa'} else 0
+        if index < len(state.last_related_topics):
+            standalone = state.last_related_topics[index]
+            push(state)
+            state.selected_category = state.selected_topic = state.selected_detail = None
+            return answer_decision(standalone, state, kb, direct=True, intent='follow_up')
+    if state.current_step == 'topics' and category:
+        ordinal = re.search(r'\b(?:second|2nd|pangalawa|yung pangalawa)\b', text)
+        if ordinal and len(category['topics']) >= 2:
+            return answer_decision(message, state, kb, category['topics'][1])
     if text in {normalized(x) for x in kb['commands'].get('continue', [])}:
         if topic:
             detail = next((d for d in kb['details'] if d['id'] == state.selected_detail), None)
@@ -287,13 +360,20 @@ def handle_message(message, state, kb=None):
     if explicit_topics:
         new_category, new_topic = explicit_topics[0]
         if (topic and new_topic['id'] != topic['id']) or (len(text.split()) >= 2 and text not in {alias for c in kb['categories'] for alias in aliases(c)}):
-            return answer_decision(message, state, kb, new_topic, category=new_category)
+            matched_details = best_matches(kb['details'], message)
+            return answer_decision(message, state, kb, new_topic, detail=matched_details[0] if matched_details else None, direct=True, category=new_category)
     details = best_matches(kb['details'], message, whole=True)
     if details and topic:
         return answer_decision(message, state, kb, topic, details[0])
     if text in {normalized(x) for x in kb['commands']['details']} and topic:
         push(state); state.current_step = 'detail'
         return MenuDecision('menu', detail_menu(kb, state), language=state.language)
+
+    if category and not topic and is_context_followup(message):
+        return MenuDecision('menu', topic_menu(kb, state), language=state.language)
+    if topic and is_context_followup(message):
+        selected_detail = next((item for item in kb['details'] if item['id'] == state.selected_detail), None)
+        return answer_decision(message, state, kb, topic, detail=selected_detail, direct=True)
 
     all_topics = [(c, t) for c in kb['categories'] for t in c['topics']]
     topic_matches = best_matches([t for _,t in all_topics], message)
@@ -332,13 +412,27 @@ def handle_message(message, state, kb=None):
         return MenuDecision('menu', topic_menu(kb, state, vague=True), language=state.language)
 
     if details:
-        push(state)
-        state.current_step, state.selected_category, state.selected_topic, state.selected_detail = 'categories', None, None, None
-        return MenuDecision('menu', category_menu(kb, state, greeting=first, initial=first), language=state.language)
+        # A detail such as 'requirements' needs a service/topic before lookup.
+        # Ask one focused question and expose common services as quick picks.
+        choices = tuple(t['name']['english'] for c in kb['categories'] for t in c['topics'] if t['id'] in {'clearance','residency','business_permit','noise'})[:4]
+        prompt = {'english':'For which service do you need the requirements?', 'tagalog':'Para sa aling serbisyo po ang kailangan ninyo ng mga requirement?', 'taglish':'Para sa aling service mo kailangan ang requirements?'}[state.language]
+        return MenuDecision('clarify', prompt, language=state.language, suggestions=choices, intent='ambiguous')
 
+    if intent == 'in_scope_question':
+        return answer_decision(message, state, kb, topic=topic, direct=True, category=category)
+    if intent == 'ambiguous':
+        details = best_matches(kb['details'], message, whole=True)
+        if details and not topic:
+            examples = tuple(localized(t['name'], state.language) for c in kb['categories'] for t in c['topics'] if t['id'] in {'clearance','residency','business_permit','noise'})[:4]
+            question = {'english': 'Which service do you mean—for example, barangay clearance, residency, or a business permit?', 'tagalog': 'Aling serbisyo po ang tinutukoy ninyo—halimbawa, barangay clearance, sertipiko ng paninirahan, o business permit?', 'taglish': 'Aling service ang tinutukoy mo—barangay clearance, residency certificate, o business permit?'}[state.language]
+            return MenuDecision('clarify', question, language=state.language, suggestions=tuple(examples), intent='ambiguous')
+        question = {'english': 'Which barangay service or concern do you mean?', 'tagalog': 'Aling serbisyo o concern po sa barangay ang tinutukoy ninyo?', 'taglish': 'Aling barangay service o concern ang tinutukoy mo?'}[state.language]
+        return MenuDecision('clarify', question, language=state.language, suggestions=tuple(localized(c['name'], state.language) for c in kb['categories'][:4]), intent='ambiguous')
+    short = {'english': 'I can help with barangay services and concerns. What would you like to ask?', 'tagalog': 'Makakatulong ako sa mga serbisyo at concern sa barangay. Ano po ang gusto ninyong itanong?', 'taglish': 'Puwede akong tumulong sa barangay services at concerns. Ano ang gusto mong itanong?'}[state.language]
     push(state)
     state.current_step, state.selected_category, state.selected_topic, state.selected_detail = 'categories', None, None, None
-    return MenuDecision('menu', localized(kb['unsupported'], state.language) + '\n\n' + category_menu(kb, state, greeting=first, initial=first), language=state.language)
+    state.last_related_topics = []
+    return MenuDecision('menu', short, language=state.language, suggestions=tuple(localized(c['name'], state.language) for c in kb['categories'][:4]), intent='out_of_scope')
 
 
 def remember_answer(state, text, sources=()):

@@ -15,7 +15,7 @@ import {
 } from "expo-audio";
 import { transcribeVoiceReport } from "@/lib/api/transcribe";
 import { saveDraft, loadDraft, clearDraft } from "@/lib/api/reportDraft";
-import { supabase } from "@/lib/supabase";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth-context";
 import {
   CHUNKS,
@@ -73,6 +73,8 @@ import { EMPTY_ANSWER, type AnswersMap, type ChunksMap } from "@/components/repo
  */
 
 const MIN_RECORDING_MS = 1000;
+const BLOTTER_SUBMIT_TIMEOUT_MS = 12_000;
+const BLOTTER_RETRY_DELAYS_MS = [700, 1400];
 
 export default function ReportScreen() {
   const { profile } = useAuth();
@@ -84,6 +86,8 @@ export default function ReportScreen() {
   const [isPaused, setIsPaused] = useState(false);
   const [referenceNo, setReferenceNo] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
+  const pendingReferenceNo = useRef<string | null>(null);
   const [editingKey, setEditingKey] = useState<ReportFieldKey | null>(null);
   const [hasSavedDraft, setHasSavedDraft] = useState(false);
   const [draftChecked, setDraftChecked] = useState(false);
@@ -480,6 +484,7 @@ export default function ReportScreen() {
 
   function resetFlow() {
     flowId.current += 1; processingChunk.current = {}; playbackQueue.current = [];
+    pendingReferenceNo.current = null;
     setAnswers(makeEmptyAnswers());
     setChunks(makeEmptyChunks());
     setChunkIndex(0);
@@ -501,21 +506,41 @@ export default function ReportScreen() {
     // is just a defensive backstop against a stale tap, not something a
     // resident should ever actually see. Filled means the button was
     // already tappable; tapping it just submits.
-    if (missing.length > 0) return;
+    if (missing.length > 0 || submitInFlight.current) return;
+    submitInFlight.current = true;
     setSubmitting(true);
 
     try {
+      if (!isSupabaseConfigured) {
+        throw new Error("Hindi naka-configure ang koneksyon sa database. I-restart ang Expo server pagkatapos ay subukan muli.");
+      }
       const payload = buildPayload(answers, chunks);
-      const refNo = `BGY-${Math.floor(100000 + Math.random() * 900000)}`;
+      const refNo = pendingReferenceNo.current ?? `BGY-${Math.floor(100000 + Math.random() * 900000)}`;
+      pendingReferenceNo.current = refNo;
 
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      let authTimeout: ReturnType<typeof setTimeout> | undefined;
+      const authResult = await Promise.race([
+        // The stored session avoids an extra network round-trip on weak Wi-Fi.
+        // Supabase still enforces the user's identity and permissions on insert.
+        supabase.auth.getSession(),
+        new Promise<never>((_, reject) => {
+          authTimeout = setTimeout(
+            () => reject(new Error("Hindi mabasa ang naka-save na account session. Buksan muli ang app at subukan ulit.")),
+            8_000,
+          );
+        }),
+      ]).finally(() => {
+        if (authTimeout) clearTimeout(authTimeout);
+      });
+      const { data: { session }, error: authError } = authResult;
+      const user = session?.user;
       if (authError || !user) throw new Error("Mag-login muli bago ipasa ang report.");
 
       // Keep the complete original statement and structured answers in JSON.
       // The live reports table accepts these shared columns for both report types.
       const narrative = payload.raw.narrative?.trim() || "Details provided in full report";
       const location = payload.structured.location?.trim() || "Hindi tinukoy";
-      const { data, error } = await supabase.from("reports").insert({
+      const reportRow = {
         reference_no: refNo,
         user_id: user.id,
         status: "Under Review",
@@ -534,7 +559,57 @@ export default function ReportScreen() {
           filed_by_guardian: payload.machineValues.filedByGuardian === "guardian",
           request_cctv_review: payload.machineValues.requestCctv === "true",
         },
-      }).select("id,reference_no").single();
+      };
+      let data: any = null;
+      let error: any = null;
+      let lastNetworkError: unknown;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const insertController = new AbortController();
+        const insertTimeout = setTimeout(() => insertController.abort(), BLOTTER_SUBMIT_TIMEOUT_MS);
+        try {
+          const result = await supabase.from("reports").insert(reportRow)
+            .select("id,reference_no").abortSignal(insertController.signal).single();
+          data = result.data;
+          error = result.error;
+          break;
+        } catch (requestError) {
+          const isNetworkFailure = insertController.signal.aborted || requestError instanceof TypeError;
+          if (!isNetworkFailure) throw requestError;
+          lastNetworkError = requestError;
+
+          // A weak connection can drop the response after Supabase saved the
+          // row. Check this stable reference before retrying the insert.
+          const checkController = new AbortController();
+          const checkTimeout = setTimeout(() => checkController.abort(), 4_000);
+          try {
+            const existing = await supabase.from("reports")
+              .select("id,reference_no")
+              .eq("reference_no", refNo)
+              .eq("user_id", user.id)
+              .abortSignal(checkController.signal)
+              .maybeSingle();
+            if (existing.data?.id) {
+              data = existing.data;
+              error = null;
+              break;
+            }
+          } catch {
+            // The next bounded attempt will determine whether service is back.
+          } finally {
+            clearTimeout(checkTimeout);
+          }
+
+          if (attempt === 2) {
+            throw new Error("Mahina ang internet kaya hindi makumpirma ang pag-save. Naka-save pa rin ang draft; tingnan muna ang Aking Reports bago muling magpasa.");
+          }
+          await new Promise(resolve => setTimeout(resolve, BLOTTER_RETRY_DELAYS_MS[attempt]));
+        } finally {
+          clearTimeout(insertTimeout);
+        }
+      }
+      if (!data && !error && lastNetworkError) {
+        throw new Error("Mahina ang internet kaya hindi makumpirma ang pag-save. Naka-save pa rin ang draft; tingnan muna ang Aking Reports bago muling magpasa.");
+      }
       if (error) {
         console.warn("[report] blotter insert failed", { code: error.code, message: error.message });
         throw new Error(error.code === "42501"
@@ -547,11 +622,13 @@ export default function ReportScreen() {
       if (profile?.id) await clearDraft(profile.id).catch(() => {});
 
       liveDataCache.accounts.delete(user.id);
+      pendingReferenceNo.current = null;
       setReferenceNo(refNo);
       setStage("submitted");
     } catch (err: any) {
       Alert.alert("Hindi naipasa ang report", err?.message ?? "Subukan po muli.");
     } finally {
+      submitInFlight.current = false;
       setSubmitting(false);
     }
   }

@@ -63,20 +63,86 @@ def controls():
     try:
         services=controller.services();snapshot=controller.snapshot()
         states={s.id:controller.status(s,snapshot) for s in services}
-    except Exception as error:st.error(str(error));return
+    except Exception as error:
+        st.error(str(error));return
+
+    st.subheader('Quick service controls')
+    st.caption('Start or stop a service individually, or use the bulk controls. Stop all leaves this dashboard open.')
     left,right,refresh=st.columns([2,2,1])
-    if left.button('▶ Start all',key='start-all',width='stretch',type='primary'):action(controller.start_all)
-    if right.button('■ Stop all',key='stop-all',width='stretch',disabled=not any(s['running'] for s in states.values())):action(controller.stop_all)
-    if refresh.button('Refresh status / QR',key='refresh',width='stretch'):st.rerun()
+    all_running=all(states[s.id]['running'] for s in services)
+    any_running=any(state['running'] for state in states.values())
+    if left.button('▶  Start all',key='start-all',width='stretch',type='primary',disabled=all_running):
+        action(controller.start_all)
+    if right.button('■  Stop all',key='stop-all',width='stretch',disabled=not any_running):
+        action(controller.stop_all)
+    if refresh.button('Refresh',key='refresh',width='stretch'):
+        st.rerun()
+
+    quick_columns=st.columns(len(services))
+    for column,service in zip(quick_columns,services):
+        state=states[service.id]
+        with column:
+            with st.container(border=True):
+                st.markdown(f'**{service.title}**')
+                if state['label']=='Running':
+                    st.markdown(':green[Running]')
+                elif state['running']:
+                    st.markdown(':orange[Starting]')
+                elif state['label']=='Stopped':
+                    st.markdown(':gray[Stopped]')
+                else:
+                    st.markdown(':red[Port in use]')
+                st.caption(service.description)
+                st.caption(f'Port {service.port}')
+                if service.id=='ngrok':
+                    st.caption('Website status + mobile voice tunnel')
+                if state['running']:
+                    if st.button('Stop',key='quick-stop-'+service.id,width='stretch'):
+                        action(lambda sid=service.id:controller.stop(sid))
+                elif state['label']=='Stopped' and service.id=='ngrok' and not controller.ngrok_binary():
+                    st.link_button('Install ngrok', 'https://ngrok.com/downloads/windows', width='stretch')
+                elif state['label']=='Stopped':
+                    if st.button('Start',key='quick-start-'+service.id,width='stretch',type='primary'):
+                        action(lambda sid=service.id:controller.start(sid))
+                else:
+                    st.button('Unavailable',key='quick-disabled-'+service.id,width='stretch',disabled=True)
+
+    with st.expander('Setup checklist and website connection',expanded=False):
+        checks=controller.setup_checks()
+        ready=sum(item['ready'] for item in checks)
+        st.markdown(f'**Setup checks · {ready} of {len(checks)} ready**')
+        check_columns=st.columns(2)
+        for index,item in enumerate(checks):
+            with check_columns[index%2]:
+                mark='Ready' if item['ready'] else 'Needs setup'
+                (st.success if item['ready'] else st.warning)(f"**{item['name']} · {mark}**\n\n{item['detail']}")
+        st.markdown('#### Read-only website status')
+        endpoint=controller.ngrok_public_url()
+        left,right=st.columns([1,1])
+        with left:
+            st.markdown('**Status endpoint**')
+            st.code((endpoint+'/status') if endpoint else 'Start the ngrok tunnel to create the endpoint.',language=None)
+        with right:
+            st.markdown('**Connection**')
+            st.caption('No connection key. The website reads service health only; all start and stop controls remain in this local app.')
+            if endpoint:
+                st.code(endpoint+'/status',language=None)
+        st.caption('To connect over the internet, authenticate ngrok locally, then start the Ngrok tunnel card. Its account HTTPS domain is selected automatically and saved to the shared environment file.')
+        if not controller.ngrok_binary():
+            st.link_button('Download ngrok for Windows','https://ngrok.com/downloads/windows')
+        elif not controller.ngrok_authenticated():
+            st.code('ngrok config add-authtoken <token from your ngrok dashboard>',language='powershell')
+            st.caption('Run this on the laptop in Command Prompt. Do not paste the token into the website or chat.')
+
     if st.session_state.get('control_notice'):
         if st.session_state.get('control_error'):st.error(st.session_state.control_notice)
         else:st.success(st.session_state.control_notice)
-    st.caption('Refresh status after starting a server. Stopping a service interrupts its active requests.')
+    st.caption('Select Refresh to update status after a service starts. Stopping a service interrupts active requests.')
 
     with st.container(border=True):
         st.subheader('Scan to open the Expo project')
         try:connection=controller.expo_info(snapshot)
-        except Exception:connection={'ready':False,'message':'Expo connection details are not ready. Check its logs below and click Refresh status / QR.'}
+        except Exception:connection={'ready':False,'message':'Expo connection details are not ready. Check its logs below and click Refresh.'}
         if connection['ready']:
             image,details=st.columns([1,3])
             with image:
@@ -90,19 +156,6 @@ def controls():
                 st.link_button('Open Expo project page',connection['web_url'])
         else:st.info(connection['message'])
 
-    columns=st.columns(2)
-    for index,service in enumerate(services):
-        state=states[service.id]
-        with columns[index%2]:
-            with st.container(border=True):
-                title,badge=st.columns([3,2]);title.subheader(service.title)
-                color='green' if state['label']=='Running' else 'orange' if state['running'] or state['label']!='Stopped' else 'gray'
-                badge.markdown(f":{color}[● {state['label']}]")
-                st.caption(service.description);st.code(f'Port {service.port}',language=None)
-                start,stop=st.columns(2)
-                if start.button('Start',key='start-'+service.id,width='stretch',disabled=state['label']!='Stopped'):action(lambda sid=service.id:controller.start(sid))
-                if stop.button('Stop',key='stop-'+service.id,width='stretch',disabled=not state['running']):action(lambda sid=service.id:controller.stop(sid))
-                if service.id=='ollama':st.caption('Stopping Ollama pauses the local AI features that use it.')
     log_panel(services)
 
 controls()

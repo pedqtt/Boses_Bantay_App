@@ -28,6 +28,19 @@ class VoiceGateway:
         self.key = key
         self.lock = threading.Lock()
 
+    def health(self):
+        connection=None
+        try:
+            connection=http.client.HTTPConnection(self.host,self.port,timeout=2)
+            connection.request('GET','/health')
+            response=connection.getresponse()
+            response.read(4096)
+            return response.status==200
+        except (TimeoutError,OSError,http.client.HTTPException):
+            return False
+        finally:
+            if connection: connection.close()
+
     def forward(self, path, reader, length, content_type):
         if path not in {'/transcribe', '/extract', '/summarize'}:
             raise VoiceFailure(404, 'Hindi available ang endpoint na ito.')

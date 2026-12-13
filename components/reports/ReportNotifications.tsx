@@ -1,3 +1,4 @@
+import { notificationContent } from "@/lib/notificationPresentation";
 import { FilterRadioGroup } from "@/components/FilterRadioGroup";
 import { DateSortOptions } from "@/components/DateSortOptions";
 import { sortByDate, type DateSortOrder } from "@/lib/list-sort";
@@ -30,6 +31,17 @@ const SAMPLE_NOTIFICATIONS: AccountReport[] = [
 
 const sampleRead = new Map<string, Record<string, string>>();
 const sampleListeners = new Set<() => void>();
+
+function isAnnouncement(item: AccountReport) { return item.source === "notifications" && !item.notificationReportSource; }
+// Event metadata is displayed in labeled fields instead of repeated inside the message.
+function reportUpdateParagraphs(item: AccountReport) {
+  if (item.notificationEventKind === "hearing_scheduled") {
+    return [item.hearingDate
+      ? /nabago|binago|resched/i.test(item.category) ? "Na-reschedule ang meeting mo. Tingnan ang bagong schedule at venue sa itaas." : "Naka-schedule na ang meeting mo. Tingnan ang schedule at venue sa itaas."
+      : "Na-update ang meeting schedule. Kumpirmahin sa barangay ang bagong petsa at venue."];
+  }
+  return notificationContent(item).body.split(/\r?\n/).filter(Boolean);
+}
 
 function alertPalette(level?: string) {
   if (level === "Emergency") return { accent: "#B4232E", tint: "#FFF0F1", icon: "#FCE0E3" };
@@ -70,14 +82,15 @@ function notificationDayLabel(report: AccountReport) {
   if (Number.isNaN(date.getTime())) return "Walang petsa";
   const format = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" });
   const key = format.format(date);
-  if (key === format.format(new Date())) return "Ngayon";
-  if (key === format.format(new Date(Date.now() - 86_400_000))) return "Kahapon";
-  return date.toLocaleDateString("en-PH", { timeZone: "Asia/Manila", month: "long", day: "numeric", year: "numeric" });
+  if (key === format.format(new Date())) return "Today";
+  if (key === format.format(new Date(Date.now() - 86_400_000))) return "Yesterday";
+  return "Earlier";
 }
 function storageKey(owner: string, report: AccountReport) {
   return `report_notice.${owner}.${report.source}.${report.id}`.replace(/[^a-zA-Z0-9_.-]/g, "_");
 }
-export function ReportNotifications({ owner, reports, notices = [], loading: reportLoading, error: reportError, partial: reportPartial, refresh, refreshing: manualRefreshing = false, children, sample = false, page = false }: {
+export function ReportNotifications({ owner, reports, notices = [], loading: reportLoading, error: reportError, partial: reportPartial, refresh, refreshing: manualRefreshing = false, children, sample = false, page = false, loadMore, hasMore = false, loadingMore = false, liveMessage = "" }: {
+  loadMore?: () => void | Promise<void>; hasMore?: boolean; loadingMore?: boolean; liveMessage?: string;
   page?: boolean; sample?: boolean; owner: string; reports: AccountReport[]; notices?: AccountReport[]; loading: boolean; error: string; partial: boolean; refresh: () => void | Promise<void>; refreshing?: boolean; children?: (parts: { bell: ReactNode; preview: ReactNode }) => ReactNode;
 }) {
   const navbarScroll = useNavbarScroll();
@@ -96,6 +109,8 @@ export function ReportNotifications({ owner, reports, notices = [], loading: rep
   const [sortOrder, setSortOrder] = useState<DateSortOrder>("newest");
   const [draftSort, setDraftSort] = useState<DateSortOrder>("newest");
   const [query, setQuery] = useState("");
+  const [visibleCount, setVisibleCount] = useState(12);
+  useEffect(() => { setVisibleCount(12); }, [owner, query, filter, categoryFilter, sortOrder]);
   const [undo, setUndo] = useState<{ owner: string; previous: Record<string, string | undefined>; message: string } | null>(null);
   useEffect(() => { if (!undo) return; const timer = setTimeout(() => setUndo(null), 6000); return () => clearTimeout(timer); }, [undo]);
   const [selection, setSelection] = useState<{ owner: string; report: AccountReport } | null>(null);
@@ -140,7 +155,13 @@ export function ReportNotifications({ owner, reports, notices = [], loading: rep
   const currentOwner = useRef(owner);
   currentOwner.current = owner;
   // This is a list of current report updates, not a fabricated event history.
-  const items = useMemo(() => [...(sample ? SAMPLE_NOTIFICATIONS : [...reports, ...notices])].sort((a, b) => (Date.parse(b.updatedAt || b.createdAt) || 0) - (Date.parse(a.updatedAt || a.createdAt) || 0)).slice(0, 50), [reports, notices, sample]);
+  const items = useMemo(() => {
+    if (sample) return SAMPLE_NOTIFICATIONS;
+    const eventReports = new Set(notices.filter(n => n.notificationReportSource).map(n => `${n.notificationReportSource}:${n.notificationReportId}`));
+    const reportLocations = new Map(reports.map(report => [`${report.source}:${report.id}`, report.location]));
+    const enrichedNotices = notices.map(notice => notice.notificationReportSource ? { ...notice, location: notice.location || reportLocations.get(`${notice.notificationReportSource}:${notice.notificationReportId}`) || "" } : notice);
+    return [...reports.filter(r => !eventReports.has(`${r.source}:${r.id}`)), ...enrichedNotices].sort((a, b) => (Date.parse(b.updatedAt || b.createdAt) || 0) - (Date.parse(a.updatedAt || a.createdAt) || 0));
+  }, [reports, notices, sample]);
   useEffect(() => {
     let active = true;
     setSeen(previous => previous.owner === owner ? previous : { owner: "", values: {} });
@@ -162,14 +183,15 @@ export function ReportNotifications({ owner, reports, notices = [], loading: rep
   const normalizeSearch = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase().trim();
   const search = normalizeSearch(query);
   const terms = search.split(/\s+/).filter(Boolean);
-  const matchesCategory = (item: AccountReport, category: typeof categoryFilter) => category === "all" || (category === "announcements" ? item.source === "notifications" : item.source !== "notifications" && item.kind === (category === "blotter" ? "blotter" : "service_complaint"));
+  const matchesCategory = (item: AccountReport, category: typeof categoryFilter) => category === "all" || (category === "announcements" ? isAnnouncement(item) : !isAnnouncement(item) && item.kind === (category === "blotter" ? "blotter" : "service_complaint"));
   const searchedItems = items.filter(item => {
-    const content = normalizeSearch([item.category, item.referenceNo, item.status, item.summary, item.noticeMessage, item.noticeSender, item.noticeType, item.noticeLevel, item.noticeTarget, item.source === "notifications" ? "abiso announcement" : item.kind === "blotter" ? "blotter" : "service complaint serbisyo"].filter(Boolean).join(" "));
+    const content = normalizeSearch([item.category, item.referenceNo, item.status, item.summary, item.noticeMessage, item.noticeSender, item.noticeType, item.noticeLevel, item.noticeTarget, isAnnouncement(item) ? "abiso announcement" : item.kind === "blotter" ? "blotter" : "service complaint serbisyo"].filter(Boolean).join(" "));
     return terms.every(term => content.includes(term));
   });
   const matchesRead = (item: AccountReport) => filter === "all" || (filter === "unread" ? isUnread(item) : ready && !isUnread(item));
   const categoryItems = searchedItems.filter(item => matchesCategory(item, categoryFilter));
-  const visibleItems = sortByDate(categoryItems.filter(matchesRead), item => item.updatedAt || item.createdAt, sortOrder);
+  const filteredItems = sortByDate(categoryItems.filter(matchesRead), item => item.updatedAt || item.createdAt, sortOrder);
+  const visibleItems = filteredItems.slice(0, visibleCount);
   const categoryOptions = [
     { id: "all", label: "Lahat" },
     { id: "announcements", label: "Mga abiso" },
@@ -262,22 +284,22 @@ export function ReportNotifications({ owner, reports, notices = [], loading: rep
       {loading ? <View style={s.previewMessage}><ActivityIndicator size="small" color={colors.primary} /><Text style={s.previewText}>Kinukuha ang updates…</Text></View>
         : error ? <Pressable accessibilityRole="button" onPress={refresh} style={s.previewMessage}><Ionicons name="refresh-outline" size={19} color={colors.primary} /><Text style={s.previewText}>Hindi ma-load ang notifications. I-tap para subukan muli.</Text></Pressable>
         : !items.length ? <View style={s.previewMessage}><Ionicons name="notifications-outline" size={20} color="#64748B" /><Text style={s.previewText}>{partial ? "Walang update mula sa mga report na na-load." : "Wala pang notifications."}</Text></View>
-        : items.slice(0, 3).map((item, index) => <Pressable key={`${item.source}:${item.id}`} accessibilityRole="button" accessibilityLabel={`${isUnread(item) ? "Hindi pa nababasa. " : ""}${item.category}, ${item.status}`} onPress={() => { void markRead([item]); if (!sample && item.source !== "notifications") router.push({ pathname: "/(resident)/report-detail", params: { id: item.id, source: item.source } }); else router.push("/(resident)/notifications"); }} style={[s.previewRow, index > 0 && s.previewDivider]}>
+        : items.slice(0, 3).map((item, index) => <Pressable key={`${item.source}:${item.id}`} accessibilityRole="button" accessibilityLabel={`${isUnread(item) ? "Hindi pa nababasa. " : ""}${item.category}, ${item.status}`} onPress={() => { void markRead([item]); if (!sample && !isAnnouncement(item)) router.push({ pathname: "/(resident)/report-detail", params: { id: item.notificationReportId || item.id, source: item.notificationReportSource || item.source } }); else router.push("/(resident)/notifications"); }} style={[s.previewRow, index > 0 && s.previewDivider]}>
           <View style={{ flex: 1, minWidth: 0 }}>
-            {item.source === "notifications" ? <View style={s.alertColumns}>
+            {isAnnouncement(item) ? <View style={s.alertColumns}>
               <View style={s.alertMain}>
                 <Text numberOfLines={1} style={s.previewSender}>{item.noticeSender}</Text>
-                <Text numberOfLines={2} style={s.previewRowTitle}>{item.category}</Text>
+                <Text numberOfLines={2} style={s.previewRowTitle}>{notificationContent(item).title}</Text>
                 <Text numberOfLines={1} style={s.previewText}>{item.noticeMessage}</Text>
               </View>
-              <View style={s.alertTagColumn}><AlertLevelBadge level={item.noticeLevel} unread={isUnread(item)} /><Text style={s.alertTagTime}>{alertTime(item.createdAt)}</Text></View>
+              <View style={s.alertTagColumn}><AlertLevelBadge level={item.noticeLevel} unread={isUnread(item)} /><Text style={s.alertTagTime}>{inboxDate(item)}</Text></View>
             </View> : <View style={s.alertColumns}>
               <View style={s.alertMain}>
-                <Text numberOfLines={1} style={s.previewSender}>{item.kind === "blotter" ? "Blotter report" : "Service complaint"}</Text>
-                <Text numberOfLines={2} style={s.previewRowTitle}>{item.category}</Text>
-                <Text numberOfLines={1} style={s.previewText}>{item.referenceNo}{item.assignedToMe ? " · Nakatalaga sa iyo" : ""}</Text>
+                <Text numberOfLines={1} style={s.previewSender}>{notificationContent(item).group}{item.referenceNo ? ` · ${item.referenceNo}` : ""}</Text>
+                <Text numberOfLines={2} style={s.previewRowTitle}>{notificationContent(item).title}</Text>
+                <Text numberOfLines={1} style={s.previewText}>{notificationContent(item).body}</Text>
               </View>
-              <View style={s.alertTagColumn}><ReportStatusBadge status={item.status} soft compact unread={isUnread(item)} /><Text style={s.alertTagTime}>{alertTime(item.updatedAt || item.createdAt)}</Text></View>
+              <View style={s.alertTagColumn}><ReportStatusBadge status={item.status} soft compact unread={isUnread(item)} /><Text style={s.alertTagTime}>{inboxDate(item)}</Text></View>
             </View>}
           </View>
           
@@ -292,7 +314,7 @@ export function ReportNotifications({ owner, reports, notices = [], loading: rep
           <View style={[s.searchBox, { flex: 1, marginHorizontal: 0, marginTop: 0 }]}><Ionicons name="search-outline" size={19} color="#64748B" /><TextInput accessibilityLabel="Hanapin ang notification" value={query} onChangeText={setQuery} placeholder="Hanapin ang notification" placeholderTextColor="#8793A6" autoCorrect={false} returnKeyType="search" style={s.searchInput} />{query.length > 0 && <Pressable accessibilityRole="button" accessibilityLabel="Burahin ang paghahanap" onPress={() => setQuery("")} style={s.clearSearch}><Ionicons name="close-circle" size={18} color="#8793A6" /></Pressable>}</View>
           <Pressable accessibilityRole="button" accessibilityLabel={filtersActive ? "Filters, may aktibong filter" : "Buksan ang filters"} accessibilityState={{ expanded: categoryPickerOpen }} onPress={openFilters} style={[s.filterOpenButton, filtersActive && s.filterOpenButtonActive]}><Ionicons name="options-outline" size={20} color={colors.primary} /><Text style={s.filterOpenText}>Filters</Text></Pressable>
         </View>
-        <View style={s.filterSummary}><Text style={s.filterSummaryText}>{sortOrder === "newest" ? "Pinakabago" : "Pinakaluma"}</Text></View>
+        <View style={s.quickFilters}>{([{ id: "all", label: "All" }, { id: "unread", label: "Unread" }] as const).map(option => <Pressable key={option.id} accessibilityRole="button" accessibilityState={{ selected: filter === option.id }} onPress={() => setFilter(option.id)} style={[s.quickFilter, filter === option.id && s.quickFilterActive]}><Text style={[s.quickFilterText, filter === option.id && s.quickFilterTextActive]}>{option.label}</Text></Pressable>)}<Text style={s.sortCaption}>{sortOrder === "newest" ? "Newest first" : "Oldest first"}</Text></View>
         <SlideUpSheet visible={categoryPickerOpen} title="Filters" onClose={() => setCategoryPickerOpen(false)} footer={close => <View style={s.filterActionRow}>
           <Pressable accessibilityRole="button" onPress={() => { setDraftCategory("all"); setDraftRead("all"); setDraftSort("newest"); }} style={s.filterResetButton}><Text style={s.clearFiltersText}>I-reset</Text></Pressable>
           <Pressable accessibilityRole="button" onPress={() => { setCategoryFilter(draftCategory); setFilter(draftRead); setSortOrder(draftSort); close(); }} style={s.filterApplyButton}><Text style={s.filterApplyText}>I-apply ang filters</Text></Pressable>
@@ -301,27 +323,29 @@ export function ReportNotifications({ owner, reports, notices = [], loading: rep
           <FilterRadioGroup title="Katayuan" value={draftRead} options={[{ id: "all", label: "Lahat" }, { id: "unread", label: "Hindi nabasa" }, { id: "read", label: "Nabasa" }] as const} onChange={setDraftRead} separated />
           <DateSortOptions value={draftSort} onChange={setDraftSort} />
         </SlideUpSheet>
+        {liveMessage ? <Text accessibilityLiveRegion="polite" style={s.notice}>{liveMessage}</Text> : null}
         {(partial || storageError) && <Text accessibilityRole="alert" style={s.notice}>{partial ? "May ilang report na hindi ma-load. " : ""}{storageError ? "Hindi na-save o ma-load ang read status sa device." : ""}</Text>}
         {error ? <View style={s.empty}><Ionicons name="cloud-offline-outline" size={32} color={colors.primary} /><Text style={s.emptyText}>{error}</Text><Pressable accessibilityRole="button" onPress={refresh} style={s.mark}><Text style={s.markText}>Subukan muli</Text></Pressable></View>
           : loading ? <View style={s.empty}><ActivityIndicator color={colors.primary} /><Text style={s.emptyText}>Kinukuha ang updates…</Text></View>
           : <SectionList onScroll={navbarScroll.onScroll} onScrollBeginDrag={navbarScroll.onScrollBeginDrag} scrollEventThrottle={16} stickySectionHeadersEnabled={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" sections={sections} renderSectionHeader={({ section }) => <View style={s.dayHeading}><Text style={s.dayText}>{section.title}</Text><View style={s.dayRule} /></View>} keyExtractor={item => `${item.source}:${item.id}`} refreshing={manualRefreshing} onRefresh={sample ? undefined : refresh} contentContainerStyle={{ paddingTop: 8, paddingBottom: navbarScroll.bottomPadding, flexGrow: 1 }}
+            ListFooterComponent={(filteredItems.length > visibleCount || hasMore) ? <View style={{ paddingHorizontal: 20, paddingVertical: 16 }}><Pressable accessibilityRole="button" disabled={loadingMore} onPress={() => { setVisibleCount(count => count + 12); if (hasMore && filteredItems.length <= visibleCount + 12) void loadMore?.(); }} style={[s.readAction, { flex: 0 }]}>{loadingMore ? <ActivityIndicator color={colors.primary} /> : <Text style={s.markText}>Tingnan pa</Text>}</Pressable><Text style={[s.count, { textAlign: "center", marginTop: 8 }]}>{visibleItems.length} ipinapakita</Text></View> : undefined}
             ListEmptyComponent={<View style={s.empty}><Ionicons name="notifications-off-outline" size={34} color="#64748B" /><Text style={s.emptyTitle}>{hasFilters ? "Walang tumugmang notification" : "Wala pang notifications"}</Text><Text style={s.emptyText}>{hasFilters ? "Subukan ang ibang uri, read status, o salita sa paghahanap." : "Lalabas dito ang mga abiso at update sa inyong reports."}</Text>{hasFilters && <Pressable accessibilityRole="button" onPress={clearFilters} style={s.mark}><Text style={s.markText}>I-clear ang filters</Text></Pressable>}</View>}
-            renderItem={({ item }) => <Pressable accessibilityRole="button" accessibilityLabel={`${isUnread(item) ? "Hindi pa nababasa. " : ""}${item.category}, ${item.source === "notifications" ? `${item.noticeLevel}, ${alertTime(item.createdAt)}` : `${item.status}, ${reportDate(item.updatedAt || item.createdAt)}`}`} android_ripple={{ color: "rgba(2,31,148,0.04)" }} onPress={() => { void openDetails(item); }} accessibilityHint="Buksan ang buong detalye ng notification" style={[s.inboxRow, isUnread(item) && s.inboxUnread, { borderLeftColor: item.source === "notifications" ? alertPalette(item.noticeLevel).accent : reportStatusColors(item.status).fg }, item.source === "notifications" && { backgroundColor: isUnread(item) ? alertPalette(item.noticeLevel).tint : "#FFFFFF" }]}>
+            renderItem={({ item }) => <Pressable accessibilityRole="button" accessibilityLabel={`${isUnread(item) ? "Hindi pa nababasa. " : ""}${item.category}, ${isAnnouncement(item) ? `${item.noticeLevel}, ${alertTime(item.createdAt)}` : `${item.status}, ${reportDate(item.updatedAt || item.createdAt)}`}`} android_ripple={{ color: "rgba(2,31,148,0.04)" }} onPress={() => { void openDetails(item); }} accessibilityHint="Buksan ang buong detalye ng notification" style={[s.inboxRow, isUnread(item) && s.inboxUnread, { borderLeftColor: isAnnouncement(item) ? alertPalette(item.noticeLevel).accent : reportStatusColors(item.status).fg }, isAnnouncement(item) && { backgroundColor: isUnread(item) ? alertPalette(item.noticeLevel).tint : "#FFFFFF" }]}>
               <View style={s.inboxContent}>
-                {item.source === "notifications" ? <View style={s.alertColumns}>
+                {isAnnouncement(item) ? <View style={s.alertColumns}>
                   <View style={s.alertMain}>
-                    <Text numberOfLines={1} style={[s.inboxSender, s.alertSender]}>{item.noticeSender || "Barangay"}</Text>
-                    <Text numberOfLines={2} style={[s.inboxSubject, isUnread(item) && s.inboxBold]}>{item.category}</Text>
+                    <Text numberOfLines={1} style={[s.inboxSender, s.alertSender]}>{notificationContent(item).priority ? `${notificationContent(item).priority} · ` : ""}{item.noticeSender || "Barangay"}</Text>
+                    <Text numberOfLines={2} style={[s.inboxSubject, isUnread(item) && s.inboxBold]}>{notificationContent(item).title}</Text>
                     <Text numberOfLines={2} style={s.inboxSnippet}>{item.noticeMessage}</Text>
                   </View>
-                  <View style={s.alertTagColumn}><AlertLevelBadge level={item.noticeLevel} unread={isUnread(item)} /><Text style={s.alertTagTime}>{alertTime(item.createdAt)}</Text></View>
+                  <View style={s.alertTagColumn}><AlertLevelBadge level={item.noticeLevel} unread={isUnread(item)} /><Text style={s.alertTagTime}>{inboxDate(item)}</Text></View>
                 </View> : <View style={s.alertColumns}>
                   <View style={s.alertMain}>
-                    <Text numberOfLines={1} style={[s.inboxSender, s.alertSender]}>{item.kind === "blotter" ? "Blotter report" : "Service complaint"}</Text>
-                    <Text numberOfLines={2} style={[s.inboxSubject, isUnread(item) && s.inboxBold]}>{item.category}</Text>
-                    <Text numberOfLines={2} style={s.inboxSnippet}>{item.hearingDate && !item.hearingCompleted ? "Hearing: " + reportDate(item.hearingDate) : item.referenceNo}{item.assignedToMe ? " · Nakatalaga sa iyo" : ""}</Text>
+                    <Text numberOfLines={1} style={[s.inboxSender, s.alertSender]}>{notificationContent(item).group}{item.referenceNo ? ` · ${item.referenceNo}` : ""}</Text>
+                    <Text numberOfLines={2} style={[s.inboxSubject, isUnread(item) && s.inboxBold]}>{notificationContent(item).title}</Text>
+                    <Text numberOfLines={2} style={s.inboxSnippet}>{notificationContent(item).body}{item.assignedToMe ? " · Nakatalaga sa iyo" : ""}</Text>{item.location && !item.hearingDate ? <Text numberOfLines={2} style={s.locationCaption}>Location: {item.location}</Text> : null}
                   </View>
-                  <View style={s.alertTagColumn}><ReportStatusBadge status={item.status} soft compact unread={isUnread(item)} /><Text style={s.alertTagTime}>{alertTime(item.updatedAt || item.createdAt)}</Text></View>
+                  <View style={s.alertTagColumn}><ReportStatusBadge status={item.status} soft compact unread={isUnread(item)} /><Text style={s.alertTagTime}>{inboxDate(item)}</Text></View>
                 </View>}
               </View>
               
@@ -336,27 +360,22 @@ export function ReportNotifications({ owner, reports, notices = [], loading: rep
             <View pointerEvents="none" style={{ position: "absolute", top: 0, left: 0, right: 0, height: insets.top, backgroundColor: "#17294B" }} />
             <Pressable accessibilityRole="button" accessibilityLabel="Isara ang notification" onPress={() => closeDetails()} style={StyleSheet.absoluteFill} />
             <AnimatedSafeAreaView edges={["bottom"]} onLayout={event => { panelHeight.current = event.nativeEvent.layout.height; enterDetails(); }} style={[s.sheet, { transform: [{ translateY: sheetY }] }]}>
-              <View style={s.sheetHeader}><Text accessibilityRole="header" style={s.sheetLabel}>Detalye ng notification</Text><Pressable accessibilityRole="button" accessibilityLabel="Isara" onPress={() => closeDetails()} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", ...headerActionColors.secondary, borderWidth: 1, borderRadius: 14 }}><Ionicons name="close" size={22} color="#52617A" /></Pressable></View>
+              <View style={s.sheetHeader}><Text accessibilityRole="header" style={s.sheetLabel}>Notification details</Text><Pressable accessibilityRole="button" accessibilityLabel="Isara" onPress={() => closeDetails()} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", ...headerActionColors.secondary, borderWidth: 1, borderRadius: 14 }}><Ionicons name="close" size={22} color="#52617A" /></Pressable></View>
               {selectedItem && <><ScrollView style={s.detailScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={s.sheetBody}>
-                {selectedItem.source === "notifications" ? <>
+                {isAnnouncement(selectedItem) ? <>
                   <View style={[s.alertHero, { backgroundColor: alertPalette(selectedItem.noticeLevel).tint, borderTopColor: alertPalette(selectedItem.noticeLevel).accent }]}>
                     <View style={s.detailHeroRow}>
                       <View style={s.detailHeroMain}>
-                        <Text style={s.alertHeroTitle}>{selectedItem.category}</Text>
+                        <Text style={s.alertHeroTitle}>{notificationContent(selectedItem).title}</Text>
                         <View style={s.senderBlock}><Text style={s.senderLabel}>NAGPADALA</Text><Text style={s.senderValue}>{selectedItem.noticeSender}</Text></View>
                       </View>
                       <View style={s.detailHeroMeta}>
                         <AlertLevelBadge level={selectedItem.noticeLevel} unread={isUnread(selectedItem)} />
-                        <Text style={s.alertHeroDate}>{alertTime(selectedItem.createdAt)}</Text>
+                        <Text style={s.alertHeroDate}>{reportDate(selectedItem.createdAt)}</Text>
                       </View>
                     </View>
                   </View>
-                  <View style={s.alertInfoCard}>
-                    <View style={s.alertInfoRow}><Text style={s.alertInfoKey}>Uri ng abiso</Text><Text selectable style={s.alertInfoValue}>{selectedItem.noticeType}</Text></View>
-                    <View style={[s.alertInfoRow, s.alertInfoRowLast]}><Text style={s.alertInfoKey}>Para sa</Text><Text selectable style={s.alertInfoValue}>{selectedItem.noticeTarget}</Text></View>
-                  </View>
                   <View style={s.alertMessageCard}>
-                    <Text style={s.alertSectionLabel}>MENSAHE</Text>
                     <Text selectable style={s.alertMessage}>{selectedItem.noticeMessage || selectedItem.summary}</Text>
                   </View>
                 </> : <>
@@ -364,27 +383,32 @@ export function ReportNotifications({ owner, reports, notices = [], loading: rep
                     <View style={s.detailHeroRow}>
                       <View style={s.detailHeroMain}>
                         <Text style={s.detailEyebrow}>{selectedItem.kind === "blotter" ? "Blotter report" : "Service complaint"}</Text>
-                        <Text style={s.alertHeroTitle}>{selectedItem.category}</Text>
+                        <Text style={s.alertHeroTitle}>{notificationContent(selectedItem).title}</Text>
                         <Text selectable style={s.detailSender}>{selectedItem.referenceNo}</Text>
                       </View>
                       <View style={s.detailHeroMeta}>
                         <ReportStatusBadge status={selectedItem.status} soft compact unread={isUnread(selectedItem)} />
-                        <Text style={s.alertHeroDate}>{alertTime(selectedItem.updatedAt || selectedItem.createdAt)}</Text>
+                        <Text style={s.alertHeroDate}>{reportDate(selectedItem.updatedAt || selectedItem.createdAt)}</Text>
                       </View>
                     </View>
                   </View>
-                  <View style={s.alertInfoCard}>
-                    <View style={[s.alertInfoRow, !selectedItem.hearingDate && !selectedItem.assignedToMe && s.alertInfoRowLast]}><Text style={s.alertInfoKey}>{selectedItem.updatedAt ? "Huling update" : "Isinumite"}</Text><Text style={s.alertInfoValue}>{reportDate(selectedItem.updatedAt || selectedItem.createdAt)}</Text></View>
-                    {selectedItem.hearingDate && !selectedItem.hearingCompleted && <View style={[s.alertInfoRow, !selectedItem.assignedToMe && s.alertInfoRowLast]}><Text style={s.alertInfoKey}>Hearing</Text><Text style={s.alertInfoValue}>{reportDate(selectedItem.hearingDate)}</Text></View>}
+                  {(selectedItem.hearingDate || selectedItem.location || selectedItem.assignedToMe || selectedItem.notificationReportSource) && <View style={s.alertInfoCard}>
+                    {selectedItem.hearingDate && <View style={[s.alertInfoRow, !selectedItem.assignedToMe && s.alertInfoRowLast]}><Text style={s.alertInfoKey}>{selectedItem.hearingCompleted ? "Naitalang pagdinig" : "Iskedyul ng pagdinig"}</Text><Text style={s.alertInfoValue}>{reportDate(selectedItem.hearingDate)}</Text></View>}
+                    {selectedItem.location && !selectedItem.hearingDate ? <View style={[s.alertInfoRow, { width: "100%" }]}><Text style={s.alertInfoKey}>Location</Text><Text selectable style={s.alertInfoValue}>{selectedItem.location}</Text></View> : null}
+                    {selectedItem.hearingDate ? <View style={[s.alertInfoRow, { width: "100%" }]}><Text style={s.alertInfoKey}>Venue</Text><Text selectable style={s.alertInfoValue}>{selectedItem.hearingVenue || "Not specified. Kumpirmahin sa barangay ang venue."}</Text></View> : null}
+                    {selectedItem.notificationReportSource ? <View style={[s.alertInfoRow, { width: "100%" }]}><Text style={s.alertInfoKey}>{selectedItem.notificationEventKind === "received" ? "Recorded by" : "Updated by"}</Text><Text selectable style={s.alertInfoValue}>{selectedItem.noticeSender || "Not recorded"}</Text></View> : null}
                     {selectedItem.assignedToMe && <View style={[s.alertInfoRow, s.alertInfoRowLast]}><Text style={s.alertInfoKey}>Nakatalaga</Text><Text style={s.alertInfoValue}>Sa iyo</Text></View>}
-                  </View>
-                  {!sample && selectedItem.summary && <View style={s.alertMessageCard}><Text style={s.alertSectionLabel}>BUOD NG REPORT</Text><Text selectable style={s.alertMessage}>{selectedItem.summary}</Text></View>}
+                  </View>}
+                  {!sample && selectedItem.summary && <View style={s.notificationBodyCard}>
+                    <Text style={s.notificationBodyHeading}>Update</Text>
+                    <View style={{ gap: 10 }}>{reportUpdateParagraphs(selectedItem).map((paragraph, index) => <Text key={index} selectable style={s.reportUpdateParagraph}>{paragraph}</Text>)}</View>
+                    {selectedItem.notificationAdminNote ? <View style={s.adminNoteBlock}><Text style={s.adminNoteLabel}>Tala ng barangay</Text><Text selectable style={s.adminNoteText}>{selectedItem.notificationAdminNote}</Text></View> : null}
+                  </View>}
                 </>}
               </ScrollView>
-              <View style={s.sheetActions}>
-                <Pressable accessibilityRole="button" disabled={!ready || marking} accessibilityState={{ disabled: !ready || marking }} onPress={() => { void changeReadState([selectedItem], !isUnread(selectedItem)); }} style={s.readAction}><Ionicons name={isUnread(selectedItem) ? "mail-open-outline" : "mail-unread-outline"} size={19} color={colors.primary} /><Text style={s.markText}>{marking ? "Ina-update…" : isUnread(selectedItem) ? "Markahang nabasa" : "Markahang hindi nabasa"}</Text></Pressable>
-                {!sample && selectedItem.source !== "notifications" && <Pressable accessibilityRole="button" onPress={() => closeDetails(() => router.push({ pathname: "/(resident)/report-detail", params: { id: selectedItem.id, source: selectedItem.source } }))} style={s.openReport}><Text style={s.openReportText}>Buksan ang report</Text><Ionicons name="arrow-forward" size={18} color="white" /></Pressable>}
-              </View></>}
+              {!sample && !isAnnouncement(selectedItem) && <View style={s.sheetActions}>
+                {!sample && !isAnnouncement(selectedItem) && <Pressable accessibilityRole="button" onPress={() => closeDetails(() => router.push({ pathname: "/(resident)/report-detail", params: { id: selectedItem.notificationReportId || selectedItem.id, source: selectedItem.notificationReportSource || selectedItem.source } }))} style={s.openReport}><Text style={s.openReportText}>View report</Text><Ionicons name="arrow-forward" size={18} color="white" /></Pressable>}
+              </View>}</>}
             </AnimatedSafeAreaView>
           </View>
         </Modal>
@@ -394,6 +418,27 @@ export function ReportNotifications({ owner, reports, notices = [], loading: rep
   return <>{children ? children({ bell, preview: preferences.notificationsEnabled ? preview : null }) : bell}</>;
 }
 const s = StyleSheet.create({
+  notificationBodyCard: { marginTop: 16, marginBottom: 18, padding: 16, borderWidth: 1, borderColor: "#DDE5F0", borderRadius: 14, backgroundColor: "#FFFFFF", gap: 12 },
+  notificationBodyHeading: { fontSize: 13, lineHeight: 20, fontWeight: "600", color: "#20304A" },
+  adminNoteBlock: { paddingTop: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: "#DFE5EE", gap: 7 },
+  adminNoteLabel: { fontSize: 12, lineHeight: 19, fontWeight: "600", color: "#52617A" },
+  adminNoteText: { fontSize: 14, lineHeight: 23, color: "#26344A" },
+  adminNoteSender: { fontSize: 11, lineHeight: 18, color: "#64748B", marginTop: 3 },
+  compactMessage: { paddingVertical: 18 },
+  locationCaption: { fontSize: 12, lineHeight: 18, color: "#52617A", marginTop: 6 },
+  quickFilters: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 2 },
+  quickFilter: { minHeight: 40, paddingHorizontal: 16, justifyContent: "center", borderRadius: 20, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#DFE5EE" },
+  quickFilterActive: { backgroundColor: "#E5EDFC", borderColor: "#A7BCE5" },
+  quickFilterText: { fontSize: 13, lineHeight: 19, color: "#64748B", fontWeight: "500" },
+  quickFilterTextActive: { color: colors.primary, fontWeight: "600" },
+  sortCaption: { flex: 1, textAlign: "right", fontSize: 11, lineHeight: 17, color: "#64748B" },
+  actionLabel: { fontSize: 12, lineHeight: 19, fontWeight: "600", color: "#20304A", marginBottom: 3 },
+  reportUpdateCard: { marginTop: 18, marginBottom: 16, borderWidth: 1, borderColor: "#DFE5EE", borderRadius: 16, backgroundColor: "#FFFFFF", overflow: "hidden" },
+  reportUpdateHeading: { paddingHorizontal: 16, paddingVertical: 13, backgroundColor: "#F5F7FB", borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "#DFE5EE", fontSize: 14, lineHeight: 21, fontWeight: "600", color: "#20304A" },
+  reportUpdateBody: { padding: 16, gap: 12 },
+  reportUpdateParagraph: { fontSize: 15, lineHeight: 25, color: "#26344A" },
+  reportUpdateFooter: { marginHorizontal: 16, paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: "#E5EAF2" },
+  reportUpdateFooterText: { fontSize: 12, lineHeight: 19, color: "#64748B" },
   dayHeading: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 20, paddingTop: 19, paddingBottom: 11 }, dayText: { fontSize: 11, lineHeight: 18, fontWeight: "600", color: "#64748B" }, dayRule: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: "#E3E8F1" }, undoBar: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: "#23324D", margin: 16, marginTop: 8, paddingLeft: 16, paddingRight: 6, borderRadius: 15 }, undoText: { flex: 1, fontSize: 12, lineHeight: 19, color: "#FFFFFF" }, undoButton: { minHeight: 48, paddingHorizontal: 12, alignItems: "center", justifyContent: "center" }, undoButtonText: { fontSize: 12, lineHeight: 18, fontWeight: "600", color: "#CEDCFF" },
   searchBox: { flexDirection: "row", alignItems: "center", gap: 10, marginHorizontal: 20, marginTop: 16, paddingLeft: 14, paddingRight: 4, borderRadius: 14, borderWidth: 1, borderColor: "#E0E6EF", backgroundColor: "white" }, searchInput: { flex: 1, minWidth: 0, minHeight: 48, paddingVertical: 12, fontSize: 13, lineHeight: 20, color: "#172033" }, clearSearch: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
   sheetOverlay: { flex: 1, justifyContent: "flex-end" }, sheet: { maxHeight: "82%", backgroundColor: "#FFFFFF", borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: "hidden" }, sheetHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, padding: 20, paddingBottom: 12 }, sheetLabel: { fontSize: 13, lineHeight: 20, color: "#64748B", fontWeight: "500" }, sheetBody: { paddingHorizontal: 20, paddingBottom: 8 }, sheetTitle: { fontSize: 23, lineHeight: 31, fontWeight: "600", color: "#172033" }, sheetReference: { fontSize: 12, lineHeight: 20, color: "#64748B", marginTop: 8, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "#E5EAF2" }, detailLabel: { fontSize: 11, lineHeight: 18, fontWeight: "500", color: "#64748B", marginTop: 18, marginBottom: 4 }, detailValue: { fontSize: 14, lineHeight: 22, color: "#374151" }, readAction: { minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, backgroundColor: colors.residentTint, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 12, flex: 1 }, openReport: { minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, backgroundColor: colors.primary, borderRadius: 14, padding: 12, flex: 1 }, openReportText: { fontSize: 13, lineHeight: 20, fontWeight: "600", color: "#FFFFFF" },
@@ -479,3 +524,6 @@ const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.residentBackground }, header: { flexDirection: "row", alignItems: "center", paddingHorizontal: 20, paddingVertical: 12, gap: 12, backgroundColor: "white", borderBottomWidth: 1, borderBottomColor: "#E5E7EB" }, title: { fontSize: 26, lineHeight: 34, fontWeight: "700", color: "#14244B", letterSpacing: -0.5 }, toolbar: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingTop: 10, columnGap: 12, rowGap: 2 }, count: { fontSize: 12, color: "#64748B" }, mark: { flexDirection: "row", gap: 5, minHeight: 44, paddingHorizontal: 8, alignItems: "center", justifyContent: "center" }, markText: { fontSize: 12, color: colors.primary, fontWeight: "600" },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.primary }, empty: { flex: 1, alignItems: "center", justifyContent: "center", padding: 30, gap: 12 }, emptyTitle: { fontSize: 17, fontWeight: "600", color: "#172033" }, emptyText: { fontSize: 13, lineHeight: 21, color: "#64748B", textAlign: "center" }, notice: { color: "#92400E", fontSize: 12, lineHeight: 19, paddingHorizontal: 20, paddingTop: 8 },
 });
+
+
+

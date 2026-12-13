@@ -84,9 +84,10 @@ export default function ResidentHome() {
   useFocusEffect(useCallback(() => {
     if (loadedOwner.current !== profile?.id || !liveDataCache.accounts.has(profile?.id ?? "")) void load();
     if (!supabase || !profile?.id) return () => { generation.current++; };
-    const changed = () => { void load(); };
-    const channel = supabase.channel(`home-live-${profile.id}`).on("postgres_changes", { event: "*", schema: "public", table: "reports" }, changed).on("postgres_changes", { event: "*", schema: "public", table: "service_complaints" }, changed).on("postgres_changes", { event: "*", schema: "public", table: "pre_blotters" }, changed).on("postgres_changes", { event: "*", schema: "public", table: "notifications" }, changed).subscribe();
-    return () => { generation.current++; void supabase.removeChannel(channel); };
+    let syncTimer: ReturnType<typeof setTimeout> | undefined;
+    const changed = () => { if (syncTimer) clearTimeout(syncTimer); syncTimer = setTimeout(() => { void load(); }, 200); };
+    const channel = supabase.channel(`home-live-${profile.id}`).on("postgres_changes", { event: "*", schema: "public", table: "reports" }, changed).on("postgres_changes", { event: "*", schema: "public", table: "service_complaints" }, changed).on("postgres_changes", { event: "*", schema: "public", table: "pre_blotters" }, changed).on("postgres_changes", { event: "*", schema: "public", table: "notifications" }, changed).on("postgres_changes", { event: "INSERT", schema: "public", table: "resident_report_notifications", filter: `user_id=eq.${profile.id}` }, changed).subscribe(status => { if (status === "SUBSCRIBED") changed(); });
+    return () => { generation.current++; if (syncTimer) clearTimeout(syncTimer); void supabase.removeChannel(channel); };
   }, [load, profile?.id]));
   const reports = records.owner === profile?.id ? records.reports : [];
   const name = [profile?.firstName?.trim(), profile?.lastName?.trim()].filter(Boolean).join(" ") || "Resident";
@@ -194,3 +195,4 @@ const s = StyleSheet.create({
   reportDate: { fontSize: 11, lineHeight: 16, color: "#718096", fontVariant: ["tabular-nums"] },
   empty: { alignItems: "center", padding: 24, borderRadius: 20, borderWidth: 1, borderColor: "#DFE5EF", backgroundColor: "white", gap: 12 }, emptyTitle: { fontSize: 16, fontWeight: "600", color: "#172033" }, emptyText: { fontSize: 13, lineHeight: 21, color: "#64748B", textAlign: "center" }, retry: { padding: 12 }, notice: { fontSize: 12, lineHeight: 19, color: "#92400E", marginTop: 10 },
 });
+

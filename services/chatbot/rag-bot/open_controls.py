@@ -1,6 +1,5 @@
-"""Start only the local control UI and open it in the browser."""
+"""Launch the native BosesBantay Services desktop app (or optional web UI)."""
 import argparse
-import json
 from pathlib import Path
 import subprocess
 import sys
@@ -18,17 +17,11 @@ def healthy():
     except Exception:
         return False
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--check',action='store_true')
-    parser.add_argument('--no-browser',action='store_true')
-    args=parser.parse_args()
-    if not (ROOT/'control_dashboard.py').is_file(): raise RuntimeError('The control dashboard file is missing.')
+def open_web():
     import streamlit
-    if args.check:
-        print('Control panel setup OK. No services started or stopped.'); return 0
+    if not (ROOT/'control_dashboard.py').is_file():raise RuntimeError('The optional web dashboard file is missing.')
     if not healthy():
-        private=ROOT/'.private'; private.mkdir(exist_ok=True)
+        private=ROOT/'.private';private.mkdir(exist_ok=True)
         with (private/'control-dashboard.log').open('ab') as output:
             process=subprocess.Popen([sys.executable,'-m','streamlit','run',str(ROOT/'control_dashboard.py'),
                 '--server.address','127.0.0.1','--server.port','8504','--server.headless','true',
@@ -37,13 +30,34 @@ def main():
         deadline=time.monotonic()+25
         while not healthy():
             if process.poll() is not None or time.monotonic()>deadline:
-                raise RuntimeError('The control UI could not start. Check .private/control-dashboard.log; port 8504 may be in use.')
+                raise RuntimeError('The optional web UI could not start. Check .private/control-dashboard.log; port 8504 may be in use.')
             time.sleep(.5)
-    print('Local server controls: '+URL)
-    if not args.no_browser: webbrowser.open(URL)
+    webbrowser.open(URL)
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check',action='store_true',help='Check desktop UI setup without starting services.')
+    parser.add_argument('--web',action='store_true',help='Open the optional Streamlit dashboard in a browser.')
+    args=parser.parse_args()
+    if not (ROOT/'desktop_controls.py').is_file():raise RuntimeError('The desktop controls UI file is missing.')
+    if args.check:
+        import tkinter
+        from service_controller import ServiceController
+        ServiceController()
+        print('Desktop controls setup OK. No services started or stopped.')
+        return 0
+    if args.web:
+        open_web();return 0
+    from desktop_controls import run
+    run()
     return 0
 
 if __name__=='__main__':
-    try: sys.exit(main())
+    try:sys.exit(main())
     except Exception as error:
-        print('Could not open server controls: '+str(error)); sys.exit(1)
+        try:
+            from tkinter import messagebox
+            messagebox.showerror('BosesBantay Services App','Could not open the local services app.\n\n'+str(error))
+        except Exception:
+            print('Could not open server controls: '+str(error),file=sys.stderr)
+        sys.exit(1)

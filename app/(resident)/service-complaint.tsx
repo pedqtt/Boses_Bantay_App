@@ -2,7 +2,7 @@ import { liveDataCache } from "@/lib/live-data-cache";
 import { Text } from "@/components/AppText";
 import { ComplaintLocationPin } from "@/components/report/ComplaintLocationPin";
 import { parseLocationPin, pinCoordinates, type LocationPin } from "@/lib/map-location";
-import { insertServiceComplaint } from "@/lib/api/serviceComplaintSubmission";
+import { allocateServiceComplaintReference, insertServiceComplaint } from "@/lib/api/serviceComplaintSubmission";
 import { loadComplaintDraft, saveComplaintDraft, clearComplaintDraft, type ComplaintDraft } from "@/lib/api/serviceComplaintDraft";
 import { ComplaintAttachments } from "@/components/report/ComplaintAttachments";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -11,6 +11,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useNavigation, useFocusEffect } from "expo-router";
 import { Ionicons } from "@/components/AppIcon";
 import * as ImagePicker from "expo-image-picker";
+import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth-context";
 import { KeyboardAwareScrollView, type KeyboardAwareScrollViewRef } from "react-native-keyboard-controller";
@@ -334,10 +335,15 @@ export default function ServiceComplaintScreen() {
   async function copyPhotos(uris: string[]): Promise<string[]> {
     const copies: string[] = [];
     for (const uri of uris.slice(0, MAX_PHOTOS)) {
-      const source = new File(uri);
-      const extension = source.extension || ".jpg";
-      const destination = new File(Paths.document, `complaint-photo-${Date.now()}-${Math.random().toString(36).slice(2)}${extension}`);
-      await source.copy(destination);
+      // Decode large camera/gallery images at a bounded resolution, then
+      // store a compact JPEG. This avoids retaining multi-megapixel originals
+      // in memory while the resident selects or uploads several photos.
+      const image = ImageManipulator.manipulate(uri, { maxWidth: 1600, maxHeight: 1600 });
+      const rendered = await image.renderAsync();
+      const compressed = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.72 });
+      const source = new File(compressed.uri);
+      const destination = new File(Paths.document, `complaint-photo-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`);
+      try { await source.copy(destination); } finally { try { source.delete(); } catch { /* Cache cleanup is best-effort. */ } }
       if (!destination.exists || !destination.size) throw new Error("Photo copy failed");
       copies.push(destination.uri);
     }
@@ -356,7 +362,7 @@ export default function ServiceComplaintScreen() {
       // Complete the durable checkpoint BEFORE Android opens another Activity.
       await persistDraft();
       const options: ImagePicker.ImagePickerOptions = {
-        mediaTypes: ["images"], quality: 0.5, base64: false, exif: false, allowsEditing: false,
+        mediaTypes: ["images"], quality: 0.7, base64: false, exif: false, allowsEditing: false,
         allowsMultipleSelection: !camera && !replaceUri, selectionLimit: replaceUri ? 1 : Math.max(slotsLeft, 1),
       };
       const result = camera ? await ImagePicker.launchCameraAsync(options) : await ImagePicker.launchImageLibraryAsync(options);
@@ -398,29 +404,51 @@ export default function ServiceComplaintScreen() {
   async function handleSubmit() {
     if (!canSubmit || !category || submitLock.current || voiceBusyRef.current || attachmentLock.current) return;
     submitLock.current = true; setSubmitting(true); setSubmitError("");
-    const refNo = `BGY-${Math.floor(100000 + Math.random() * 900000)}`;
+    let refNo = "";
     const photoPaths: string[] = [];
     const uploadedPaths: string[] = [];
     let committed = false;
     let databaseAttempted = false;
     try {
       if (!isSupabaseConfigured || !supabase) throw new Error("Hindi pa naka-configure ang report service. Pakikontak ang admin.");
+      // Ensure the latest report text and photo references are checkpointed
+      // before network transfer begins, so an interrupted upload can resume.
+      await persistDraft();
       const { data: { user }, error: authError } = await supabase.auth.getUser();
       if (authError || !user) throw new Error("Mag-sign in po muli bago ipasa ang report.");
       for (let i = 0; i < images.length; i++) {
-        const file = new File(images[i]);
+        let file = new File(images[i]);
         if (!file.exists || !file.size) throw new Error("Hindi makita ang larawan. Alisin at idagdag po itong muli.");
-        if (file.size > 10 * 1024 * 1024) throw new Error("Hanggang 10 MB bawat larawan. Pumili po ng mas maliit na larawan.");
-        const mime = file.type || "image/jpeg";
-        const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : mime === "image/heic" ? "heic" : "jpeg";
-        const filePath = `${user.id}/${Date.now()}-${i}.${ext}`;
-        const { error } = await supabase.storage.from("report_evidence").upload(filePath, await file.arrayBuffer(), { contentType: mime });
-        if (error) {
-          console.warn("[service-complaint] photo upload rejected", { message: error.message });
+        let temporaryCompressed: File | null = null;
+        if (file.size > 6 * 1024 * 1024) {
+          const rendered = await ImageManipulator.manipulate(file.uri, { maxWidth: 1600, maxHeight: 1600 }).renderAsync();
+          const compressed = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.72 });
+          temporaryCompressed = new File(compressed.uri);
+          file = temporaryCompressed;
+          if (!file.exists || !file.size || file.size > 6 * 1024 * 1024) {
+            try { temporaryCompressed.delete(); } catch { /* Best-effort cache cleanup. */ }
+            throw new Error("Hindi maihanda ang larawan para sa upload. Alisin ito at subukang piliin muli.");
+          }
+        }
+        const mime = "image/jpeg";
+        const filePath = `${user.id}/${Date.now()}-${i}.jpg`;
+        const uploadError = await (async () => {
+          try {
+            const bytes = await file.arrayBuffer();
+            return (await supabase.storage.from("report_evidence").upload(filePath, bytes, { contentType: mime })).error;
+          } finally {
+            if (temporaryCompressed) { try { temporaryCompressed.delete(); } catch { /* Best-effort cache cleanup. */ } }
+          }
+        })();
+        if (uploadError) {
+          console.warn("[service-complaint] photo upload rejected", { message: uploadError.message });
           throw new Error("Hindi ma-upload ang larawan. Pakisubukan muli; kung paulit-ulit, ipasuri sa admin ang photo storage settings.");
         }
         photoPaths.push(filePath); uploadedPaths.push(filePath);
       }
+      // PostgreSQL allocates this atomically so simultaneous submissions
+      // from different phones cannot receive the same service reference.
+      refNo = await allocateServiceComplaintReference(supabase);
       databaseAttempted = true;
       const receipt = await insertServiceComplaint(supabase, {
         referenceNo: refNo, userId: user.id, category, location, locationPin, description, photoPaths,

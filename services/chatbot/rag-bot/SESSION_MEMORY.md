@@ -28,7 +28,7 @@ The existing generation payload receives current state and up to eight minimized
 
 Development uses an in-memory dictionary keyed by session_id. State survives ordinary UI reruns/reconnects in the same server process, but not a process restart. The browser URL contains an opaque chat binding so a reconnect uses the same chat instead of creating a new state each message.
 
-For persistent SQLite, add this line to the ignored rag-bot/.env and restart the server:
+For persistent SQLite, add `BB_SESSION_BACKEND=sqlite` to the shared local `.env` and restart the server:
 
 ```dotenv
 BB_SESSION_BACKEND=sqlite

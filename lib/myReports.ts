@@ -4,7 +4,7 @@ export type AccountReport = {
   id: string; source: ReportSource; referenceNo: string; category: string; summary: string;
   status: string; createdAt: string; updatedAt: string | null; location: string;
   kind: ReportKind; createdByMe: boolean; assignedToMe: boolean; photoCount: number;
-  hearingDate: string | null; hearingCompleted: boolean; noticeMessage?: string; noticeType?: string; noticeTarget?: string; noticeLevel?: string; noticeSender?: string;
+  hearingDate: string | null; hearingVenue?: string; hearingCompleted: boolean; notificationReportSource?: "reports" | "pre_blotters" | "service_complaints"; notificationReportId?: string; notificationEventKind?: string; notificationAdminNote?: string; noticeMessage?: string; noticeType?: string; noticeTarget?: string; noticeLevel?: string; noticeSender?: string;
 };
 export function isKnownReportStatus(status: string): status is ReportStatus {
   return (KNOWN_STATUSES as readonly string[]).includes(status);
@@ -29,7 +29,7 @@ export function mapAccountReport(row: Row, source: ReportSource, userId: string)
     createdAt: row.created_at || row.submitted_at || "", updatedAt: row.updated_at || null,
     location: row.location || row.location_address || details.location || "", kind, createdByMe, assignedToMe,
     photoCount: Array.isArray(details.photoPaths) ? details.photoPaths.length : row.image_url ? 1 : 0,
-    hearingDate: row.hearing_date || null, hearingCompleted: row.hearing_completed === true,
+    hearingDate: row.hearing_date || null, hearingVenue: [...String(row.hearing_note || '').matchAll(/^Venue: ([^\r\n]+)$/gm)].at(-1)?.[1]?.trim() || '', hearingCompleted: row.hearing_completed === true,
   };
 }
 export function reportNextStep(report: AccountReport): string {
@@ -49,3 +49,4 @@ export function reportDate(value: string): string {
   if (!value || Number.isNaN(date.getTime())) return "Hindi nakatala";
   return date.toLocaleString("en-PH", { timeZone: "Asia/Manila", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 }
+

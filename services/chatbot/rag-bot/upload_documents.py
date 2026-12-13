@@ -38,14 +38,14 @@ def validate_upload(filename: str, data: bytes) -> str:
     return filename
 
 
-def preview_upload(filename: str, data: bytes) -> UploadPreview:
+def preview_upload(filename: str, data: bytes, options=None) -> UploadPreview:
     """Validate and extract without saving to docs, embedding or database access."""
     filename = validate_upload(filename, data)
     try:
         with TemporaryDirectory() as directory:
             source = Path(directory) / filename
             source.write_bytes(data)
-            rows = prepare_rows(source)
+            rows = prepare_rows(source, **(options or {}))
     except IngestFailure:
         raise
     except Exception as error:
@@ -57,13 +57,13 @@ def preview_upload(filename: str, data: bytes) -> UploadPreview:
                          "\n\n".join(r['content'] for r in rows)[:2000])
 
 
-def ingest_upload(filename: str, data: bytes, database, models, docs_dir=None) -> int:
+def ingest_upload(filename: str, data: bytes, database, models, docs_dir=None, options=None) -> int:
     """Save and index one new file. Inject clients to reuse this in another UI.
 
     Existing filenames are rejected. The existing ingestion backend is not atomic;
     a database insert failure can leave partial rows requiring manual cleanup.
     """
-    preview = preview_upload(filename, data)
+    preview = preview_upload(filename, data, **({"options": options} if options else {}))
     directory = Path(docs_dir) if docs_dir is not None else config.DOCS_DIR
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / preview.filename
@@ -86,7 +86,7 @@ def ingest_upload(filename: str, data: bytes, database, models, docs_dir=None) -
             try:
                 with target.open("xb") as stream:
                     stream.write(data)
-                return ingest_file(target, database, models)
+                return ingest_file(target, database, models, **(options or {}))
             except IngestFailure:
                 target.unlink(missing_ok=True)
                 raise

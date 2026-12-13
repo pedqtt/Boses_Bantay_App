@@ -4,14 +4,14 @@ import json
 import os
 from pathlib import Path
 import shutil
-import socket
 import subprocess
 import sys
 import time
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
-from dotenv import dotenv_values, set_key
+from dotenv import dotenv_values
+from shared_config import normalize_values, shared_env_path
 
 BACKEND = Path(__file__).resolve().parent
 PROJECT = BACKEND.parents[2]
@@ -101,8 +101,9 @@ def main():
     parser.add_argument('--check', action='store_true', help='Check setup without starting services or changing files.')
     parser.add_argument('--tunnel', action='store_true', help='Use an Expo tunnel on port 8082 to bypass LAN bundle-download failures.')
     args = parser.parse_args()
-    backend_env = dotenv_values(BACKEND / '.env')
-    mobile_env = dotenv_values(PROJECT / '.env')
+    shared_values = dotenv_values(shared_env_path())
+    backend_env = normalize_values(shared_values, dotenv_values(BACKEND / '.env'), dotenv_values(PROJECT / '.env'))
+    mobile_env = backend_env
     node = shutil.which('node')
     ollama = shutil.which('ollama') or str(Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs/Ollama/ollama.exe')
     expo = PROJECT / 'node_modules/expo/bin/cli'
@@ -119,31 +120,24 @@ def main():
         raise RuntimeError('The chatbot backend .env needs its Supabase URL and service-role key.')
     host = (backend_env.get('OLLAMA_HOST') or 'http://localhost:11434').rstrip('/')
     mobile_url = urlparse(mobile_env.get('EXPO_PUBLIC_RAG_API_URL') or '')
-    hosted_api = mobile_url.scheme == 'https' and bool(mobile_url.hostname)
-    if not hosted_api and (mobile_url.scheme != 'http' or mobile_url.port != 8503 or not mobile_url.hostname):
-        raise RuntimeError('Set EXPO_PUBLIC_RAG_API_URL to a Railway HTTPS URL or http://<laptop-IP>:8503.')
+    if not mobile_url.scheme or not mobile_url.hostname:
+        raise RuntimeError('Set BB_MOBILE_API_URL in the shared Boses Bantay .env.')
+    hosted_api = mobile_url.scheme == 'https' and api_ready(read_url(mobile_url.geturl().rstrip('/') + '/health') or '')
     if args.check:
         voice_settings(backend_env)
         print('Setup OK: Node, Expo, Ollama, Python, and local chatbot configuration found.')
         print('No services started and no configuration changed.')
         return 0
 
-    # Detect the local route without sending a network packet. Refresh the local
-    # URL before Expo reads .env, so a Wi-Fi IP change does not strand the phone.
-    try:
-        if hosted_api:
-            print('Using hosted chatbot and transcription API: ' + mobile_url.scheme + '://' + mobile_url.netloc)
-        else:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
-                route.connect(('192.0.2.1', 80))
-                lan_ip = route.getsockname()[0]
-        if not hosted_api and lan_ip and not lan_ip.startswith('127.'):
-            current_url = f'http://{lan_ip}:8503'
-            if current_url != mobile_env['EXPO_PUBLIC_RAG_API_URL']:
-                set_key(str(PROJECT / '.env'), 'EXPO_PUBLIC_RAG_API_URL', current_url)
-                print('Updated local chatbot address: ' + current_url)
-    except OSError:
-        print('Could not detect Wi-Fi address; keeping the existing local chatbot URL.')
+    # Keep the configured public endpoint intact when the tunnel is temporarily
+    # offline. Replacing it with a LAN IP would break installed apps and remote
+    # users, and would make the saved URL depend on this Wi-Fi network.
+    if hosted_api:
+        print('Using reachable public mobile voice/RAG gateway: ' + mobile_url.scheme + '://' + mobile_url.netloc)
+    elif mobile_url.scheme == 'https':
+        print('Public mobile gateway is not reachable right now; keeping its saved HTTPS URL. Start the Ngrok tunnel in BosesBantay Services App.')
+    else:
+        print('Using the configured local/LAN mobile gateway: ' + mobile_url.geturl())
 
     tags = read_url(host + '/api/tags')
     if not tags:
@@ -158,7 +152,8 @@ def main():
     else:
         print('Ollama is already running.')
     installed = {m['name'] for m in json.loads(tags)['models']}
-    missing = [name for name in ['qwen3:8b', 'nomic-embed-text']
+    required_models = [backend_env.get('CHAT_MODEL') or 'qwen3:4b', backend_env.get('CHAT_EMBED_MODEL') or 'nomic-embed-text']
+    missing = [name for name in required_models
                if name not in installed and name + ':latest' not in installed]
     if missing:
         raise RuntimeError('Missing Ollama models. Run: ' + ' and '.join('ollama pull ' + name for name in missing))
@@ -171,7 +166,7 @@ def main():
     if not health:
         print('Starting mobile chatbot API...')
         api_env = os.environ.copy()
-        for name in ['RAG_API_KEY', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'OLLAMA_HOST','VOICE_UPSTREAM_URL','VOICE_UPSTREAM_API_KEY']:
+        for name in ['RAG_API_KEY', 'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'OLLAMA_HOST', 'CHAT_MODEL', 'CHAT_KEEP_ALIVE', 'CHAT_NUM_CTX', 'CHAT_CONCISE_NUM_PREDICT', 'CHAT_EMBED_MODEL', 'VOICE_UPSTREAM_URL','VOICE_UPSTREAM_API_KEY','WEB_ADMIN_ORIGINS']:
             if backend_env.get(name):
                 api_env[name] = backend_env[name]
         process = hidden_process([sys.executable, str(BACKEND / 'mobile_api.py'), '--host', '0.0.0.0', '--port', '8503'], 'startup-mobile-api.log', env=api_env)
@@ -187,9 +182,9 @@ def main():
     print('\nStarting Expo. Keep this window open and use the same Wi-Fi on your phone.')
     print('Ctrl+C stops Expo; Ollama and the chatbot API stay available.\n')
     env = os.environ.copy()
-    # Let Expo read the freshly updated local .env instead of a stale shell URL.
-    env.pop('EXPO_PUBLIC_RAG_API_URL', None)
-    env.pop('EXPO_PUBLIC_RAG_API_KEY', None)
+    # app.config.js injects the public mobile values from the shared local file.
+    for name in ['EXPO_PUBLIC_SUPABASE_URL','EXPO_PUBLIC_SUPABASE_ANON_KEY','EXPO_PUBLIC_RAG_API_URL','EXPO_PUBLIC_RAG_API_KEY','EXPO_PUBLIC_WHISPER_API_URL','EXPO_PUBLIC_WHISPER_API_KEY']:
+        env.pop(name, None)
     env.pop('REACT_NATIVE_PACKAGER_HOSTNAME', None)
     env.pop('EXPO_PACKAGER_PROXY_URL', None)
     if args.tunnel:

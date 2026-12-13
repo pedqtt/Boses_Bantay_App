@@ -8,27 +8,24 @@ from pathlib import Path
 
 import requests
 
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-EMBED_MODEL = os.getenv("CHAT_EMBED_MODEL", "nomic-embed-text:v1.5")
-def _mobile_public_config():
-    # Share the existing public project configuration for local development.
-    # Server process variables always take precedence.
-    path = Path(__file__).resolve().parent.parent / "boses-bantay-mobile" / ".env"
+def _shared_values():
+    path = Path(os.getenv("BOSES_BANTAY_ENV_FILE") or Path(__file__).resolve().parents[5] / ".env")
+    values = {}
     try:
-        values = {}
         for line in path.read_text(encoding="utf-8-sig").splitlines():
-            key, separator, value = line.partition("=")
-            if separator and key.strip() in {"EXPO_PUBLIC_SUPABASE_URL", "EXPO_PUBLIC_SUPABASE_ANON_KEY"}:
+            key, sep, value = line.partition("=")
+            if sep:
                 values[key.strip()] = value.strip().strip("\"'")
-        return values
     except OSError:
-        return {}
+        pass
+    return values
 
 
-_public_config = _mobile_public_config()
-SUPABASE_URL = os.getenv("SUPABASE_URL", _public_config.get("EXPO_PUBLIC_SUPABASE_URL", "")).rstrip("/")
-SUPABASE_KEY = os.getenv("SUPABASE_ANON_KEY", _public_config.get("EXPO_PUBLIC_SUPABASE_ANON_KEY", ""))
-VECTOR_RPC = os.getenv("CHAT_VECTOR_RPC", "match_document_chunks")
+_shared = _shared_values()
+OLLAMA_URL = (os.getenv("OLLAMA_URL") or os.getenv("BB_OLLAMA_HOST") or _shared.get("BB_OLLAMA_HOST") or "http://127.0.0.1:11434").rstrip("/")
+EMBED_MODEL = os.getenv("CHAT_EMBED_MODEL", "nomic-embed-text:v1.5")
+SUPABASE_URL = (os.getenv("SUPABASE_URL") or _shared.get("BB_SUPABASE_URL") or "").rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_ANON_KEY") or _shared.get("BB_SUPABASE_ANON_KEY") or ""VECTOR_RPC = os.getenv("CHAT_VECTOR_RPC", "match_document_chunks")
 # Set these to the parameter names of the existing vector retrieval RPC.
 EMBEDDING_PARAM = os.getenv("CHAT_EMBEDDING_PARAM", "query_embedding")
 THRESHOLD_PARAM = os.getenv("CHAT_THRESHOLD_PARAM", "match_threshold")

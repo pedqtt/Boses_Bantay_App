@@ -1,6 +1,6 @@
 # Shared chatbot and transcription address
 
-The mobile app uses `EXPO_PUBLIC_RAG_API_URL` and its matching public-app key for:
+The mobile app values are maintained as `BB_MOBILE_API_URL` and `BB_MOBILE_API_KEY` in the shared local `.env`; `app.config.js` maps them to Expo `EXPO_PUBLIC_*` settings for local development. EAS builds still need the corresponding variables in the EAS environment. These values are used for:
 
 - `/api/session` and `/api/chat`: the current session/RAG chatbot.
 - `/transcribe`: the real multipart audio upload, including its optional field.

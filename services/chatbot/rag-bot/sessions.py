@@ -13,6 +13,8 @@ from pathlib import Path
 import sqlite3
 import threading
 import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from menu_flow import ChatState, load_kb, localized
 
@@ -22,6 +24,10 @@ HISTORY_TURNS = 8
 
 class SessionConflict(RuntimeError):
     pass
+
+
+class SessionAccessDenied(RuntimeError):
+    """The resident's login is missing/expired, or the session is not theirs."""
 
 
 def canonical_turn(item, kb):
@@ -54,7 +60,8 @@ def encode(state):
                       'selected_category': safe(item.get('selected_category'),categories),
                       'selected_topic': safe(item.get('selected_topic'),topics),
                       'selected_detail': safe(item.get('selected_detail'),details),
-                      'last_answer_topic_id': safe(item.get('last_answer_topic_id'),topics)})
+                      'last_answer_topic_id': safe(item.get('last_answer_topic_id'),topics),
+                      'last_related_topics': [value[:160] for value in item.get('last_related_topics',[]) if isinstance(value,str) and value.strip()][:2]})
     return {
         'session_id': state.session_id, 'generation_id': state.generation_id,
         'language': {'english': 'en', 'tagalog': 'tl', 'taglish': 'taglish', 'en':'en', 'tl':'tl'}[state.language],
@@ -63,6 +70,7 @@ def encode(state):
         'selected_topic_id': safe(state.selected_topic,topics),
         'selected_detail_id': safe(state.selected_detail,details),
         'last_answer_topic_id': safe(state.last_answer_topic_id,topics),
+        'last_related_topics': [value[:160] for value in state.last_related_topics if isinstance(value,str) and value.strip()][:2],
         'opened': state.opened, 'updated_at': state.updated_at,
         'created_at': state.created_at,
         'history': [canonical_turn(item,kb) for item in state.history[-HISTORY_TURNS:] if isinstance(item,dict)],
@@ -76,6 +84,7 @@ def decode(payload, version=0):
         current_step=payload['current_step'], selected_category=payload['selected_category_id'],
         selected_topic=payload['selected_topic_id'], selected_detail=payload['selected_detail_id'],
         last_answer_topic_id=payload['last_answer_topic_id'], opened=payload['opened'],
+        last_related_topics=[value for value in payload.get('last_related_topics',[]) if isinstance(value,str) and value.strip()][:2],
         updated_at=payload['updated_at'], created_at=payload['created_at'],
         history=deepcopy(payload['history'][-HISTORY_TURNS:]), trail=deepcopy(payload['nav_stack']),
         store_version=version)
@@ -174,6 +183,69 @@ class SQLiteSessionStore:
     def delete(self, session_id):
         with self.connect() as db:
             db.execute('DELETE FROM chat_sessions WHERE session_id=?', (session_id,))
+
+    def reset(self, session_id):
+        self.delete(session_id)
+        return self.load(session_id)
+
+
+class SupabaseSessionStore:
+    """Chat sessions shared by every approved host computer, stored in Supabase.
+
+    One instance per request, created with the signed-in resident's access
+    token. Every call runs AS that resident through the bb_chat_session_*
+    database functions (migration 20261213000100_bb_chat_sessions.sql), which
+    only touch rows the resident owns. No service-role key is involved.
+
+    Stores exactly what the SQLite store stores - encode(state): menu
+    identifiers and canonical turn summaries, never raw messages.
+    """
+    def __init__(self, base_url, api_key, access_token, timeout=TIMEOUT_SECONDS,
+                 clock=time.time, opener=urlopen, request_timeout=8):
+        if not base_url or not api_key or not access_token:
+            raise SessionAccessDenied('Sign in to use Barangay-Bot.')
+        self.base_url = base_url.rstrip('/')
+        self.api_key, self.access_token = api_key, access_token
+        self.timeout, self.clock = timeout, clock
+        self.opener, self.request_timeout = opener, request_timeout
+
+    def _rpc(self, name, args):
+        request = Request(f'{self.base_url}/rest/v1/rpc/{name}', method='POST',
+                          data=json.dumps(args, ensure_ascii=False).encode('utf-8'),
+                          headers={'apikey': self.api_key, 'Authorization': 'Bearer ' + self.access_token,
+                                   'Content-Type': 'application/json', 'Accept': 'application/json'})
+        try:
+            with self.opener(request, timeout=self.request_timeout) as response:
+                body = response.read(256 * 1024)
+        except HTTPError as error:
+            if error.code in (401, 403):
+                raise SessionAccessDenied('Sign in again to continue the chat.') from None
+            raise RuntimeError(f'Chat session service returned HTTP {error.code}.') from None
+        return json.loads(body) if body and body.strip() else None
+
+    def purge_expired(self):
+        """Expired rows are deleted by bb_chat_session_load; nothing to do here."""
+
+    def load(self, session_id):
+        initial = encode(new_state(session_id, self.clock()))
+        rows = self._rpc('bb_chat_session_load', {'p_session_id': session_id, 'p_initial': initial,
+                                                  'p_ttl_seconds': int(self.timeout)})
+        row = rows[0] if isinstance(rows, list) and rows else rows if isinstance(rows, dict) else None
+        if not isinstance(row, dict) or not isinstance(row.get('payload'), dict):
+            raise RuntimeError('Chat session service returned an unexpected response.')
+        return decode(row['payload'], int(row.get('version') or 0))
+
+    def save(self, state):
+        state.updated_at = self.clock()
+        version = self._rpc('bb_chat_session_save', {
+            'p_session_id': state.session_id, 'p_expected_version': state.store_version,
+            'p_generation_id': state.generation_id, 'p_payload': encode(state)})
+        if version is None:
+            raise SessionConflict('Session changed while this message was being processed.')
+        state.store_version = int(version)
+
+    def delete(self, session_id):
+        self._rpc('bb_chat_session_delete', {'p_session_id': session_id})
 
     def reset(self, session_id):
         self.delete(session_id)

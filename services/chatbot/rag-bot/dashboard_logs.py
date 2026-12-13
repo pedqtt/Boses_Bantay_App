@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 
-from dotenv import dotenv_values
+from shared_config import load_runtime_config
 
 ERROR=re.compile(r'\b(?:error|exception|failed|failure|traceback|fatal)\b|\b[45]\d\d\b',re.I)
 WARNING=re.compile(r'\b(?:warn|warning|deprecated)\b',re.I)
@@ -19,6 +19,7 @@ class DashboardLogs:
         names={
             'expo':['control-expo.log','expo-mobile.log'],
             'api':['control-api.log','startup-mobile-api.log','mobile-api.log','mobile-api-error.log','chat-runtime.log','chat-runtime.log.1','chat-runtime.log.2'],
+            'ngrok':['control-ngrok.log','ngrok-agent.log'],
             'whisper':['control-whisper.log','startup-whisper.log'],
             'ollama':['control-ollama.log','startup-ollama.log'],
             'panel':['control-dashboard.log','service-control.log'],
@@ -35,7 +36,7 @@ class DashboardLogs:
         return sorted({p for p in candidates if p.is_file()},key=lambda p:p.stat().st_mtime,reverse=True)
 
     def redact(self,text):
-        for values in [self.settings,dotenv_values(self.project/'.env')]:
+        for values in [self.settings,load_runtime_config()]:
             for name,value in values.items():
                 if value and len(value)>6 and re.search(r'KEY|TOKEN|SECRET|PASSWORD',name,re.I):text=text.replace(value,'[redacted]')
         text=re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]','',text)

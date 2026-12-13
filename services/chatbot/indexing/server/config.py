@@ -13,15 +13,23 @@ CHUNKER_VERSION = "paragraph-token-v2-t384-o48"
 
 
 def mobile_config():
-    path = Path(os.getenv("BB_MOBILE_ENV", str(ROOT.parent.parent.parent / ".env")))
+    # Use the same shared local configuration as the Expo app and RAG backend.
+    shared_path = Path(os.getenv("BOSES_BANTAY_ENV_FILE") or ROOT.parents[3] / ".env")
+    legacy_path = Path(os.getenv("BB_MOBILE_ENV") or ROOT.parent.parent.parent / ".env")
     values = {}
-    if path.is_file():
+    for path in (shared_path, legacy_path):
+        if not path.is_file():
+            continue
         for line in path.read_text(encoding="utf-8-sig").splitlines():
             key, sep, value = line.partition("=")
-            if sep and key.strip().startswith("EXPO_PUBLIC_"):
-                values[key.strip()] = value.strip().strip("\"'")
+            if not sep:
+                continue
+            key, value = key.strip(), value.strip().strip("\"'")
+            if key in {"BB_SUPABASE_URL", "EXPO_PUBLIC_SUPABASE_URL"}:
+                values["EXPO_PUBLIC_SUPABASE_URL"] = value
+            elif key in {"BB_SUPABASE_ANON_KEY", "EXPO_PUBLIC_SUPABASE_ANON_KEY"}:
+                values["EXPO_PUBLIC_SUPABASE_ANON_KEY"] = value
     return values
-
 
 @dataclass(frozen=True)
 class Settings:

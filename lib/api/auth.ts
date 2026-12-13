@@ -12,6 +12,40 @@ export type ResidentProfile = {
   barangayIdStatus: "unverified" | "secretary_verified" | "pb_authorized";
 };
 
+/** Restore a resident profile for an existing session without granting ID approval. */
+export async function getResidentProfileById(userId: string): Promise<ResidentProfile | null> {
+  if (!isSupabaseConfigured) return null;
+  const { data: dbUser, error } = await supabase
+    .from("users")
+    .select("id, first_name, middle_name, last_name, mobile_number, address")
+    .eq("id", userId)
+    .maybeSingle();
+  if (error) throw new Error(`Hindi ma-load ang profile: ${error.message}`);
+  if (!dbUser) return null;
+
+  const { data: profileRow, error: statusError } = await supabase
+    .from("profiles")
+    .select("barangay_id_status")
+    .eq("id", userId)
+    .maybeSingle();
+  if (statusError) throw new Error(`Hindi ma-load ang verification status: ${statusError.message}`);
+
+  const firstName = dbUser.first_name ?? "";
+  const middleName = dbUser.middle_name?.trim() ?? "";
+  const lastName = dbUser.last_name ?? "";
+  const status = profileRow?.barangay_id_status;
+  return {
+    id: dbUser.id,
+    firstName,
+    middleName,
+    lastName,
+    fullName: [firstName, middleName, lastName].filter(Boolean).join(" ") || "Resident",
+    phone: dbUser.mobile_number ?? "",
+    purok: dbUser.address ?? "",
+    barangayIdStatus: status === "pb_authorized" || status === "secretary_verified" ? status : "unverified",
+  };
+}
+
 // Exported (not just module-private) so the OTP screen's "reset password"
 // mode can check the same mock code directly, without routing a password
 // reset through verifyPhoneCode - that function's job is specifically

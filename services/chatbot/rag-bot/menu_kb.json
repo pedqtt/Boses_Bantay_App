@@ -4,7 +4,29 @@
   "closing": {
     "english": "Choose a number or type your question.",
     "tagalog": "Pumili ng numero o i-type ang tanong ninyo.",
-    "taglish": "Pumili ng numero o i-type ang tanong ninyo."
+    "taglish": "Pumili ng category o i-type ang tanong ninyo."
+  },
+  "choice_labels": {
+    "categories": {
+      "english": "Choose a category",
+      "tagalog": "Pumili ng kategorya",
+      "taglish": "Pumili ng category"
+    },
+    "topics": {
+      "english": "Choose a topic",
+      "tagalog": "Pumili ng paksa",
+      "taglish": "Pumili ng topic"
+    },
+    "details": {
+      "english": "What detail do you need?",
+      "tagalog": "Anong detalye ang kailangan ninyo?",
+      "taglish": "Anong detail ang kailangan ninyo?"
+    },
+    "related": {
+      "english": "Related questions",
+      "tagalog": "Mga kaugnay na tanong",
+      "taglish": "Mga puwede pang itanong"
+    }
   },
   "category_question": {
     "english": "What would you like to know about {category}?",
@@ -257,12 +279,12 @@
       "name": {
         "english": "Certificates and Clearances",
         "tagalog": "Mga Sertipiko at Clearance",
-        "taglish": "Certificates and Clearances"
+        "taglish": "Sertipiko at Clearance"
       },
       "example": {
         "english": "clearance, residency, indigency",
         "tagalog": "clearance, paninirahan, indigency",
-        "taglish": "clearance, residency, indigency"
+        "taglish": "clearance, proof of residency, indigency"
       },
       "aliases": [
         "certificates",
@@ -317,12 +339,12 @@
       "name": {
         "english": "Business and Permits",
         "tagalog": "Negosyo at mga Permit",
-        "taglish": "Business and Permits"
+        "taglish": "Negosyo at Permits"
       },
       "example": {
         "english": "business clearance, business permit",
         "tagalog": "business clearance, permit sa negosyo",
-        "taglish": "business clearance, business permit"
+        "taglish": "business clearance, permit sa negosyo"
       },
       "aliases": [
         "business",
@@ -364,12 +386,12 @@
       "name": {
         "english": "Complaints and Peace and Order",
         "tagalog": "Mga Reklamo at Kapayapaan",
-        "taglish": "Complaints and Peace and Order"
+        "taglish": "Mga Reklamo at Peace and Order"
       },
       "example": {
         "english": "complaints, noise, community safety",
         "tagalog": "reklamo, ingay, kaligtasan",
-        "taglish": "complaints, noise, community safety"
+        "taglish": "ingay, reklamo, community safety"
       },
       "aliases": [
         "complaints",
@@ -402,7 +424,14 @@
             "noise",
             "noise control",
             "ingay",
-            "karaoke"
+            "karaoke",
+            "quiet hours",
+            "quiet hour",
+            "noise complaint",
+            "loud music",
+            "malakas ang tugtog",
+            "oras ng katahimikan",
+            "maingay"
           ]
         },
         {
@@ -417,7 +446,11 @@
             "pets",
             "pet owners",
             "hayop",
-            "aso"
+            "aso",
+            "stray dog",
+            "stray animal",
+            "ligaw na aso",
+            "asong gala"
           ]
         },
         {
@@ -439,12 +472,12 @@
       "name": {
         "english": "Health and Social Services",
         "tagalog": "Kalusugan at Serbisyong Panlipunan",
-        "taglish": "Health and Social Services"
+        "taglish": "Health at Social Services"
       },
       "example": {
         "english": "health, social assistance, accessibility",
         "tagalog": "kalusugan, tulong, accessibility",
-        "taglish": "health, social assistance, accessibility"
+        "taglish": "health services, social assistance, accessibility"
       },
       "aliases": [
         "health",
@@ -501,12 +534,12 @@
       "name": {
         "english": "Community Programs and Events",
         "tagalog": "Mga Programa at Kaganapan sa Pamayanan",
-        "taglish": "Community Programs and Events"
+        "taglish": "Community Programs at Events"
       },
       "example": {
         "english": "cleanup, garden, community events",
         "tagalog": "paglilinis, hardin, mga pagtitipon",
-        "taglish": "cleanup, garden, community events"
+        "taglish": "cleanup, community activities, events"
       },
       "aliases": [
         "community programs",
@@ -580,12 +613,12 @@
       "name": {
         "english": "Contact, Hours, and Officials",
         "tagalog": "Kontak, Oras, at mga Opisyal",
-        "taglish": "Contact, Hours, and Officials"
+        "taglish": "Kontak, Office Hours, at mga Opisyal"
       },
       "example": {
         "english": "contact details, office hours, officials",
         "tagalog": "impormasyon sa kontak, oras, mga opisyal",
-        "taglish": "contact details, office hours, officials"
+        "taglish": "hotlines, office hours, sino ang tatawagan"
       },
       "aliases": [
         "contact",
@@ -638,7 +671,11 @@
             "phone",
             "telephone",
             "hotline",
-            "numero"
+            "numero",
+            "emergency contact",
+            "emergency hotline",
+            "who to call in an emergency",
+            "tatawagan sa emergency"
           ]
         }
       ]

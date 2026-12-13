@@ -13,7 +13,9 @@
 // statement, which is exactly today's paper experience - no worse.
 
 import type { ReportFieldKey, ChunkKey } from "@/lib/reportQuestions";
-import { isSpeechConfigured, speechBackend } from "@/lib/api/speechBackend";
+import { isSpeechConfigured, speechKey } from "@/lib/api/speechBackend";
+import { RetryableGatewayError, isTunnelFailure, withGatewayRetry } from "@/lib/api/gatewayUrl";
+import { gatewayHeaders } from "@/lib/api/gatewayAuth";
 
 export const isLlmConfigured = isSpeechConfigured;
 
@@ -43,12 +45,18 @@ async function postJson<T>(path: string, body: unknown, timeoutMs: number): Prom
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const { url, key } = speechBackend();
-    const res = await fetch(`${url}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...(key ? { "X-API-Key": key } : {}) },
-      body: JSON.stringify(body),
-      signal: controller.signal,
+    const headers = { "Content-Type": "application/json", ...(await gatewayHeaders(speechKey())) };
+    const res = await withGatewayRetry(async (url) => {
+      try {
+        const response = await fetch(`${url}${path}`, {
+          method: "POST", headers, body: JSON.stringify(body), signal: controller.signal,
+        });
+        if (isTunnelFailure(response.status, response.headers.get("ngrok-error-code"))) throw new RetryableGatewayError();
+        return response;
+      } catch (error) {
+        if (error instanceof TypeError && !controller.signal.aborted) throw new RetryableGatewayError();
+        throw error;
+      }
     });
     if (!res.ok) {
       console.warn(`[llm] ${path} returned ${res.status}; continuing without it.`);

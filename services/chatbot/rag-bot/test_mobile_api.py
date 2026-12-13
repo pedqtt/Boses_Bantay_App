@@ -36,6 +36,17 @@ class MobileAPITests(unittest.TestCase):
         self.assertEqual(result['sources'][0]['section'],'pahina 2')
         self.assertFalse(result['retryable'])
 
+    def test_generated_related_questions_are_returned_as_tappable_suggestions(self):
+        token=self.engine.new_session()['session_id']
+        source=Passage(1,'Quiet hours are documented.','noise.txt',None,.9)
+        def answer(query,*args,**kwargs):
+            return iter([ChatEvent('text','Quiet hours are documented. [1]\n\nRelated topics:\n- How are noise reports handled? [1]'),
+                         ChatEvent('done',sources=(source,),suggestions=('How are noise reports handled?',))])
+        with patch('menu_chat.stream_answer',side_effect=answer):
+            result=self.engine.reply({'session_id':token,'query':'What are quiet hours?'})
+        self.assertEqual(result['suggestions'],['How are noise reports handled?'])
+        self.assertNotIn('Related topics:',result['answer'])
+
     def test_new_sessions_are_separate_and_tampering_fails(self):
         first=self.engine.new_session()['session_id']; second=self.engine.new_session()['session_id']
         self.engine.reply({'session_id':first,'query':'1'})

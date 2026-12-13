@@ -83,7 +83,7 @@ class ChatTests(unittest.TestCase):
         db, models = clients([row()])
         with patch('chat._draft_answer', return_value='not JSON') as generate:
             events = list(stream_answer('How?', db, models))
-        self.assertEqual(generate.call_count, 1)
+        self.assertEqual(generate.call_count, 2)
         self.assertIn("couldn't prepare", ''.join(e.text for e in events))
         self.assertNotIn('Traceback', ''.join(e.text for e in events))
 

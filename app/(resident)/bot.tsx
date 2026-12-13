@@ -18,7 +18,7 @@ import { useKeyboardHandler } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useFocusEffect, useNavigation } from "expo-router";
 import { Ionicons } from "@/components/AppIcon";
-import { sendBotMessage, createBotSession, CHAT_CATEGORIES, CHAT_GREETING, CHAT_CLOSING, type ChatMessage } from "@/lib/api/chat";
+import { sendBotMessage, createBotSession, CHAT_CATEGORIES, CHAT_GREETING, CHAT_CLOSING, CHAT_CHOICE_LABELS, type ChatMessage } from "@/lib/api/chat";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { colors } from "@/lib/theme";
 import { ChatResponse } from "@/components/chat/ChatResponse";
@@ -141,7 +141,7 @@ function TypingDots() {
 }
 
 /** Opening screen: the existing greeting and six vertical category options. */
-function ChatEmptyState({ onPickPrompt }: { onPickPrompt: (text: string) => void }) {
+function ChatEmptyState({ onPickPrompt }: { onPickPrompt: (category: (typeof CHAT_CATEGORIES)[number]) => void }) {
   return (
     <View style={{ width: "100%", maxWidth: 560, alignSelf: "center", paddingTop: 24, paddingBottom: 28 }}>
       <Animated.View entering={FadeIn.duration(300)} style={{ alignItems: "center", marginBottom: 16 }}>
@@ -158,13 +158,13 @@ function ChatEmptyState({ onPickPrompt }: { onPickPrompt: (text: string) => void
       </Text>
 
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12, paddingHorizontal: 2 }}>
-        <Text style={{ fontSize: 12, lineHeight: 18, fontWeight: "600", color: colors.onSurfaceVariant }}>Mga kategorya</Text>
-        <Text style={{ fontSize: 11, lineHeight: 18, color: colors.onSurfaceFaint }}>{CHAT_CATEGORIES.length} na paksa</Text>
+        <Text style={{ fontSize: 12, lineHeight: 18, fontWeight: "600", color: colors.onSurfaceVariant }}>{CHAT_CHOICE_LABELS.categories.taglish}</Text>
+        <Text style={{ fontSize: 11, lineHeight: 18, color: colors.onSurfaceFaint }}>{CHAT_CATEGORIES.length} pagpipilian</Text>
       </View>
       <View style={{ gap: 12 }}>
         {CHAT_CATEGORIES.map((category, i) => (
           <Animated.View key={category.id} entering={FadeInUp.duration(260).delay(80 + i * 32).easing(Easing.out(Easing.cubic))}>
-            <Pressable onPress={() => onPickPrompt(category.label)} accessibilityRole="button" accessibilityLabel={`${i + 1}. ${category.label}`}
+            <Pressable onPress={() => onPickPrompt(category)} accessibilityRole="button" accessibilityLabel={`${i + 1}. ${category.label}`}
               className="active:opacity-70"
               style={{ width: "100%", flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 18, backgroundColor: colors.residentTint, borderWidth: 1, borderColor: colors.residentAccentOutline, paddingVertical: 16, paddingHorizontal: 16 }}>
               <View style={{ width: 30, height: 30, flexShrink: 0, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: "#FFFFFF" }}>
@@ -181,6 +181,15 @@ function ChatEmptyState({ onPickPrompt }: { onPickPrompt: (text: string) => void
       </View>
     </View>
   );
+}
+
+function suggestionHeading(message: ChatMessage): string {
+  const suggestions = message.suggestions ?? [];
+  const step = message.currentStep ?? (message.status === "menu"
+    ? suggestions.length === CHAT_CATEGORIES.length ? "categories" : suggestions.length === 5 ? "detail" : "topics"
+    : "answer");
+  const key = step === "categories" ? "categories" : step === "topics" ? "topics" : step === "detail" ? "details" : "related";
+  return CHAT_CHOICE_LABELS[key][message.language ?? "taglish"];
 }
 
 
@@ -338,7 +347,7 @@ export default function BotScreen() {
       setStreamingText(full.slice(0, shown));
       scrollRef.current?.scrollToEnd({ animated: true });
       if (shown < full.length) {
-        setTimeout(tick, 18);
+        setTimeout(tick, 8);
       } else {
         setMessages((prev) => [...prev, message]);
         requestBusyRef.current = false;
@@ -362,14 +371,39 @@ export default function BotScreen() {
     try {
       if (!sessionRef.current) sessionRef.current = await createBotSession();
       if (!mountedRef.current || generation !== generationRef.current) return;
-      const reply = await sendBotMessage(text, sessionRef.current);
+      let receivedLiveClaim = false;
+      const liveId = `bot-live-${Date.now()}`;
+      const reply = await sendBotMessage(text, sessionRef.current, (event) => {
+        if (!mountedRef.current || generation !== generationRef.current) return;
+        if (event.type === "reset") {
+          receivedLiveClaim = false;
+          setStreamingId(null);
+          setStreamingText("");
+          setSending(true);
+          return;
+        }
+        receivedLiveClaim = true;
+        setSending(false);
+        setStreamingId(liveId);
+        setStreamingText((previous) => previous + event.text);
+        scrollRef.current?.scrollToEnd({ animated: true });
+      });
       if (!mountedRef.current || generation !== generationRef.current) return;
       setSending(false);
-      streamInMessage(reply);
+      if (receivedLiveClaim) {
+        setMessages((previous) => [...previous, reply]);
+        requestBusyRef.current = false;
+        setStreamingId(null);
+        setStreamingText("");
+      } else {
+        streamInMessage(reply);
+      }
     } catch (error) {
       if (mountedRef.current && generation === generationRef.current) {
         requestBusyRef.current = false;
         setSending(false);
+        setStreamingId(null);
+        setStreamingText("");
         setMessages((prev) => [...prev, {
           id: `error-${Date.now()}`, from: "bot",
           text: error instanceof Error ? error.message : "Hindi makakonekta sa Barangay-Bot. Subukan muli.",
@@ -399,7 +433,7 @@ export default function BotScreen() {
             onContentSizeChange={() => { if (busy) scrollRef.current?.scrollToEnd({ animated: true }); }}
           >
             {isEmpty ? (
-              <ChatEmptyState onPickPrompt={(text) => handleSend(text)} />
+              <ChatEmptyState onPickPrompt={(category) => handleSend(category.label)} />
             ) : (
               <View className="pt-6 pb-8" style={{ gap: 28 }}>
                 {messages.map((m) =>
@@ -437,12 +471,18 @@ export default function BotScreen() {
                         <ChatResponse message={m} />
                         {m.suggestions?.length ? (
                           <View style={{ marginTop: 24, paddingTop: 16, borderTopWidth: 1, borderTopColor: colors.outlineVariant, gap: 12 }}>
-                            <Text className="text-[12px] font-semibold text-ink-soft" style={{ marginBottom: 2 }}>Pumili ng paksa</Text>
-                            {m.suggestions.map((question) => (
+                            <Text className="text-[12px] font-semibold text-ink-soft" style={{ marginBottom: 2 }}>{suggestionHeading(m)}</Text>
+                            {m.suggestions.map((question, index) => (
                               <Pressable key={question} accessibilityRole="button" accessibilityLabel={question}
                                 disabled={busy} onPress={() => handleSend(question)}
-                                className="rounded-2xl px-4 active:opacity-70" style={{ backgroundColor: BOT_COLORS.accentTint, borderWidth: 1, borderColor: "rgba(2,31,148,0.10)", paddingVertical: 14, opacity: busy ? 0.5 : 1 }}>
-                                <Text className="text-[14px]" style={{ color: BOT_COLORS.accent }}>{question}</Text>
+                                className="rounded-2xl px-4 active:opacity-70" style={{ flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: BOT_COLORS.accentTint, borderWidth: 1, borderColor: "rgba(2,31,148,0.10)", paddingVertical: 13, opacity: busy ? 0.5 : 1 }}>
+                                {m.status === "menu" ? (
+                                  <View style={{ width: 26, height: 26, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: "#FFFFFF" }}>
+                                    <Text style={{ fontSize: 12, lineHeight: 16, fontWeight: "600", color: BOT_COLORS.accent }}>{index + 1}</Text>
+                                  </View>
+                                ) : null}
+                                <Text className="text-[14px]" style={{ flex: 1, color: BOT_COLORS.accent }}>{question}</Text>
+                                <Ionicons name="chevron-forward" size={15} color={BOT_COLORS.accent} />
                               </Pressable>
                             ))}
                           </View>

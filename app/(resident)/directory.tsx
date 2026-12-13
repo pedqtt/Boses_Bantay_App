@@ -31,7 +31,9 @@ export default function DirectoryScreen() {
     setLoadError(null);
     try {
       if (!isSupabaseConfigured || !supabase) throw Error("Hindi pa naka-configure ang directory. Pakikontak ang admin.");
-      const { data, error } = await supabase.from("emergency_contacts").select("*").eq("is_active", true).order("contact_id", { ascending: true });
+      // This read-only view exposes published contacts to resident app users,
+      // without granting the mobile client access to draft directory records.
+      const { data, error } = await supabase.from("resident_emergency_contacts").select("*").order("contact_id", { ascending: true });
       if (error) throw error;
       if (request !== requestId.current) return;
       const nextContacts = (data ?? []).map(contact => ({ id: String(contact.contact_id), name: String(contact.agency_name || contact.name || "Contact"),
@@ -46,7 +48,7 @@ export default function DirectoryScreen() {
     } finally { if (request === requestId.current) { hasLoaded.current = true; setLoading(false); setRefreshing(false); } }
   }, []);
   useFocusEffect(useCallback(() => {
-    if (!hasLoaded.current) void fetchContacts();
+    if (!hasLoaded.current || !liveDataCache.directory?.length) void fetchContacts();
     if (!supabase) return () => { requestId.current++; };
     const channel = supabase.channel("directory-contacts-live").on("postgres_changes", { event: "*", schema: "public", table: "emergency_contacts" }, () => { void fetchContacts(); }).subscribe();
     return () => { requestId.current++; void supabase.removeChannel(channel); };

@@ -9,7 +9,7 @@ import subprocess
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from dotenv import dotenv_values
+from shared_config import load_runtime_config
 from PIL import Image, ImageDraw
 
 
@@ -20,7 +20,7 @@ def local_address(project):
             value=route.getsockname()[0]
         if not ipaddress.ip_address(value).is_loopback:return value
     except OSError:pass
-    value=urlparse(dotenv_values(project/'.env').get('EXPO_PUBLIC_RAG_API_URL') or '').hostname
+    value=urlparse(load_runtime_config().get('EXPO_PUBLIC_RAG_API_URL') or '').hostname
     try:
         if value and ipaddress.ip_address(value).is_private and not ipaddress.ip_address(value).is_loopback:return value
     except ValueError:pass
@@ -28,7 +28,7 @@ def local_address(project):
 
 
 def expo_connection(ports,project):
-    if not ports:return {'ready':False,'message':'Start Expo below, then click Refresh to show its QR code.'}
+    if not ports:return {'ready':False,'message':'Start Expo below; its QR code will appear when it is ready.'}
     address=local_address(project)
     for port in sorted(ports):
         request=Request(f'http://127.0.0.1:{port}/',headers={
@@ -46,7 +46,7 @@ def expo_connection(ports,project):
             return {'ready':True,'url':'exp://'+parsed.netloc,'web_url':'http://'+parsed.netloc,
                     'port':port,'sdk':str(config.get('sdkVersion') or '')}
         except (OSError,ValueError,TypeError,AttributeError):continue
-    return {'ready':False,'message':'Expo is starting or its manifest is unavailable. Wait a moment and click Refresh.'}
+    return {'ready':False,'message':'Expo is starting; the QR code will appear when its manifest is ready.'}
 
 
 def qr_png(url,project):

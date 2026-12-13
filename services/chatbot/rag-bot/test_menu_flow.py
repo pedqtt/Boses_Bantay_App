@@ -24,7 +24,7 @@ class MenuFlowTests(unittest.TestCase):
         self.assertEqual(state.current_step, 'topics')
         self.assertIn('Barangay clearance', result.text)
         self.assertNotIn('Business permit', result.text)
-        self.assertIn('Ano po ang gusto ninyong malaman tungkol sa Certificates and Clearances?', result.text)
+        self.assertIn('Ano po ang gusto ninyong malaman tungkol sa Sertipiko at Clearance?', result.text)
         self.assertEqual(result.text.count('?'), 1)
 
     def test_topic_selection_calls_document_retrieval_not_a_menu_fact(self):
@@ -37,7 +37,7 @@ class MenuFlowTests(unittest.TestCase):
             events = list(stream_menu_answer(decision, state, MagicMock(), MagicMock()))
         lookup.assert_called_once()
         self.assertIn('clearance', lookup.call_args.args[0].lower())
-        self.assertIn('Back to categories', events[0].text)
+        self.assertIn('Documented answer', events[0].text)
         self.assertEqual(state.current_step, 'answer')
 
     def test_broad_category_fee_question_asks_which_service(self):
@@ -77,7 +77,7 @@ class MenuFlowTests(unittest.TestCase):
             state = ChatState(current_step=step, selected_category='certificates', selected_topic='clearance', last_answer='Prior answer', opened=True)
             result = handle_message('Menu', state)
             self.assertEqual(state.current_step, 'categories')
-            self.assertIn('Business and Permits', result.text)
+            self.assertIn('Negosyo at Permits', result.text)
             handle_message('Back', state)
             self.assertEqual(state.current_step, step)
         state = ChatState(); handle_message('1', state); handle_message('1', state)
@@ -91,8 +91,8 @@ class MenuFlowTests(unittest.TestCase):
         state = ChatState(); handle_message('1', state)
         result = handle_message('quantum computing homework', state)
         self.assertEqual(result.kind, 'menu')
-        self.assertIn("don't support", result.text)
-        self.assertIn('Community Programs and Events', result.text)
+        self.assertIn('barangay', result.text.lower())
+        self.assertTrue(result.suggestions)
         self.assertEqual(state.current_step, 'categories')
 
     def test_menus_have_no_model_or_database_calls(self):

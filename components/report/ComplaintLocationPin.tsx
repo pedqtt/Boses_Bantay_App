@@ -32,7 +32,42 @@ function Picker({ initialPin, onCancel, onConfirm }: { initialPin: LocationPin |
   const [focusPin, setFocusPin] = useState<LocationPin | null>(null);
   const [locating, setLocating] = useState(false);
   const locationRequest = useRef(0);
-  useEffect(() => () => { locationRequest.current++; }, []);
+  const addressController = useRef<AbortController | null>(null);
+  const hasPicked = useRef(false);
+  const [resolvingAddress, setResolvingAddress] = useState(false);
+  const [addressLookupFailed, setAddressLookupFailed] = useState(false);
+  useEffect(() => {
+    if (!pin || !hasPicked.current) return;
+    const point = { latitude: pin.latitude, longitude: pin.longitude };
+    const request = ++locationRequest.current;
+    const controller = new AbortController();
+    addressController.current = controller;
+    setResolvingAddress(true); setAddressLookupFailed(false);
+    const debounce = setTimeout(async () => {
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${point.latitude}&lon=${point.longitude}&zoom=18&addressdetails=1`, { signal: controller.signal, headers: { Accept: "application/json", "User-Agent": "BosesBantay/0.1 (+https://github.com/pedqtt/Boses_Bantay_App)" } });
+        if (!response.ok) throw new Error("Address lookup unavailable");
+        const result = await response.json();
+        const address = typeof result.display_name === "string" ? result.display_name.trim().slice(0, 300) : "";
+        if (!address) throw new Error("Address not found");
+        if (request === locationRequest.current) setPin(previous => previous?.latitude === point.latitude && previous.longitude === point.longitude ? { ...previous, address } : previous);
+      } catch {
+        if (request === locationRequest.current) {
+          try {
+            const results = await Location.reverseGeocodeAsync(point);
+            if (request !== locationRequest.current) return;
+            const address = results[0];
+            const label = address ? [...new Set([[address.streetNumber, address.street].filter(Boolean).join(" "), address.name, address.district, address.city, address.region, address.postalCode].filter(Boolean))].join(", ").slice(0, 300) : "";
+            if (label) setPin(previous => previous?.latitude === point.latitude && previous.longitude === point.longitude ? { ...previous, address: label } : previous);
+            else setAddressLookupFailed(true);
+          } catch { if (request === locationRequest.current) setAddressLookupFailed(true); }
+        }
+      } finally { clearTimeout(timeout); if (request === locationRequest.current) setResolvingAddress(false); }
+    }, 1100);
+    return () => { clearTimeout(debounce); controller.abort(); if (request === locationRequest.current) ++locationRequest.current; };
+  }, [pin?.latitude, pin?.longitude]);
+  useEffect(() => () => { locationRequest.current++; addressController.current?.abort(); }, []);
   const useCurrentLocation = async () => {
     if (locating) return;
     const request = ++locationRequest.current;
@@ -50,24 +85,15 @@ function Picker({ initialPin, onCancel, onConfirm }: { initialPin: LocationPin |
       const point = { latitude: current.coords.latitude, longitude: current.coords.longitude };
       if (!isWithinMilagrosa(point)) { Alert.alert("Nasa labas ng Barangay Milagrosa", "Hindi binago ang pin. Piliin ang mismong lugar ng problema sa loob ng asul na hangganan."); return; }
       const selected = { ...point, address: nearestStreetAddress(point) };
-      setPin(selected); setFocusPin(selected); setBoundaryWarning(false);
+      hasPicked.current = true; setLocating(false); setPin(selected); setFocusPin(selected); setBoundaryWarning(false);
       if (current.coords.accuracy && current.coords.accuracy > 80) Alert.alert("Tinatayang lokasyon", "Hindi pa eksakto ang GPS. I-drag ang pin sa tamang lugar at kumpirmahin ang address.");
-      try {
-        const results = await Location.reverseGeocodeAsync(point);
-        if (request !== locationRequest.current) return;
-        const a = results[0];
-        if (a) {
-          const parts = [[a.streetNumber, a.street].filter(Boolean).join(" "), a.district, a.city, a.region, a.postalCode].filter((v): v is string => Boolean(v));
-          const address = [...new Set(parts)].join(", ");
-          if (address) setPin(previous => previous?.latitude === point.latitude && previous.longitude === point.longitude ? { ...previous, address } : previous);
-        }
-      } catch { /* Keep the offline street label and exact coordinates. */ }
+
     } catch { if (request === locationRequest.current) Alert.alert("Hindi makuha ang lokasyon", "Pakisubukan muli sa lugar na may GPS signal, o i-tap ang lokasyon sa mapa."); }
     finally { if (timer) clearTimeout(timer); if (request === locationRequest.current) setLocating(false); }
   };
   const [boundaryWarning, setBoundaryWarning] = useState(false);
   const validPin = pin && isWithinMilagrosa(pin);
-  const selectPin = useCallback((value: LocationPin) => { locationRequest.current++; setLocating(false); if (isWithinMilagrosa(value)) { setPin({ ...value, address: nearestStreetAddress(value) }); setBoundaryWarning(false); } }, []);
+  const selectPin = useCallback((value: LocationPin) => { locationRequest.current++; setLocating(false); if (isWithinMilagrosa(value)) { hasPicked.current = true; setPin({ ...value, address: nearestStreetAddress(value) }); setBoundaryWarning(false); } }, []);
   const outside = useCallback(() => setBoundaryWarning(true), []);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(false);
@@ -94,14 +120,14 @@ function Picker({ initialPin, onCancel, onConfirm }: { initialPin: LocationPin |
       <View style={s.footer}>
         <Pressable accessibilityRole="button" accessibilityState={{ disabled: locating || !ready || error, busy: locating }} disabled={locating || !ready || error} onPress={() => { void useCurrentLocation(); }} style={s.currentLocation}>
           {locating ? <ActivityIndicator size="small" color={colors.primary} /> : <Ionicons name="locate-outline" size={20} color={colors.primary} />}
-          <Text style={s.pinTitle}>{locating ? "Kinukuha ang lokasyon�" : "Gamitin ang kasalukuyang lokasyon"}</Text>
+          <Text style={s.pinTitle}>{locating ? "Getting your location…" : "Gamitin ang kasalukuyang lokasyon"}</Text>
         </Pressable>
         
         <Text style={s.pinTitle}>{pin ? "Napiling lokasyon" : "Wala pang napiling pin"}</Text>
-        {pin && <TextInput accessibilityLabel="Address o palatandaan ng napiling pin" value={pin.address ?? ""} onChangeText={address => { locationRequest.current++; setLocating(false); setPin(previous => previous ? { ...previous, address } : previous); }} placeholder="House/building no., kalye, purok o landmark" multiline maxLength={300} style={s.addressInput} />}
-        {pin && <Text style={s.help}>Kumpirmahin ang address; maaaring tinatayang lokasyon lamang.</Text>}
+        {pin && <TextInput accessibilityLabel="Address o palatandaan ng napiling pin" value={pin.address ?? ""} onChangeText={address => { locationRequest.current++; addressController.current?.abort(); setResolvingAddress(false); setAddressLookupFailed(false); setLocating(false); setPin(previous => previous ? { ...previous, address } : previous); }} placeholder="House/building no., kalye, purok o landmark" multiline maxLength={300} style={s.addressInput} />}
+        {pin && <Text accessibilityLiveRegion="polite" style={s.help}>{resolvingAddress ? "Finding address for this pin…" : addressLookupFailed ? "Address lookup unavailable. Enter the exact address or landmark." : "Check the address. Add a building number or landmark if needed."}</Text>}
         <Text accessibilityLiveRegion="polite" style={s.help}>{pin ? pinCoordinates(pin) : "I-tap muna ang lugar bago kumpirmahin."}</Text>
-        <Pressable accessibilityRole="button" accessibilityState={{ disabled: !validPin || !ready || error }} disabled={!validPin || !ready || error} onPress={() => { if (pin && validPin) onConfirm(pin); }} style={[s.confirm, (!validPin || !ready || error) && s.disabled]}><Text style={s.confirmText}>Gamitin ang lokasyong ito</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityState={{ disabled: !validPin || !ready || error || resolvingAddress }} disabled={!validPin || !ready || error || resolvingAddress} onPress={() => { if (pin && validPin) onConfirm(pin); }} style={[s.confirm, (!validPin || !ready || error || resolvingAddress) && s.disabled]}><Text style={s.confirmText}>Gamitin ang lokasyong ito</Text></Pressable>
       </View>
     </SafeAreaView>
     </SafeAreaProvider>
