@@ -43,7 +43,7 @@ def normalize_values(shared=None, backend=None, mobile=None):
         "EXPO_PUBLIC_WHISPER_API_KEY": pick("BB_WHISPER_API_KEY", mobile.get("EXPO_PUBLIC_WHISPER_API_KEY"), backend.get("VOICE_UPSTREAM_API_KEY"), backend.get("RAG_API_KEY")),
     }
     # Preserve optional backend tuning variables from process env or legacy config.
-    for key in ("BB_SESSION_BACKEND", "BB_GATEWAY_MODE", "BB_CHAT_MODEL", "CHAT_KEEP_ALIVE", "CHAT_NUM_CTX", "CHAT_CONCISE_NUM_PREDICT", "SIMILARITY_THRESHOLD", "VOICE_LLM_MODEL", "WHISPER_MODEL", "WHISPER_DEVICE", "WHISPER_COMPUTE_TYPE", "WHISPER_LANGUAGE"):
+    for key in ("BB_SESSION_BACKEND", "BB_GATEWAY_MODE", "BB_OLLAMA_MODELS", "BB_HF_HOME", "BB_CHAT_MODEL", "CHAT_KEEP_ALIVE", "CHAT_NUM_CTX", "CHAT_CONCISE_NUM_PREDICT", "SIMILARITY_THRESHOLD", "VOICE_LLM_MODEL", "WHISPER_MODEL", "WHISPER_DEVICE", "WHISPER_COMPUTE_TYPE", "WHISPER_LANGUAGE"):
         value = shared.get(key) or backend.get(key) or os.environ.get(key)
         if value not in (None, ""):
             result[key.removeprefix("BB_")] = value

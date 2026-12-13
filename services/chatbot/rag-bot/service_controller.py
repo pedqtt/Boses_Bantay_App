@@ -266,9 +266,18 @@ class ServiceController:
             return server and any(normalized(p)+'/' in command for p in candidates)
         return False
 
+    def isolated_ollama(self):
+        """True when this install runs its own Ollama (own port and own models folder)."""
+        return bool(self.settings().get('OLLAMA_MODELS'))
+
     def targets(self, service, snapshot):
         processes = snapshot.get('processes') or []
         selected = {p['pid']:p for p in processes if self.matches(service,p)}
+        if service.id == 'ollama' and self.isolated_ollama():
+            # A system-wide Ollama (tray app on port 11434) must neither block this
+            # install's own Ollama from starting nor be stopped by it.
+            owners = {p['pid'] for p in snapshot.get('ports',[]) if p['port'] == service.port}
+            selected = {pid:p for pid,p in selected.items() if pid in owners}
         # Only descendants of a verified service process are included, never
         # arbitrary node/python processes or the control panel's parent.
         changed = True
@@ -329,6 +338,8 @@ class ServiceController:
                 env['WHISPER_API_KEY'] = settings.get('VOICE_UPSTREAM_API_KEY') or key
                 env['OLLAMA_MODEL'] = settings.get('VOICE_LLM_MODEL') or 'qwen3:8b'
                 env['HF_HUB_OFFLINE'] = '1'
+                if settings.get('HF_HOME'): env['HF_HOME'] = settings['HF_HOME']
+                if settings.get('OLLAMA_HOST'): env['OLLAMA_URL'] = settings['OLLAMA_HOST']
                 for k in ['WHISPER_MODEL','WHISPER_DEVICE','WHISPER_COMPUTE_TYPE','WHISPER_LANGUAGE']:
                     if settings.get(k): env[k] = settings[k]
             elif service_id == 'ollama':
@@ -336,6 +347,7 @@ class ServiceController:
                 if target.hostname not in {'localhost','127.0.0.1'}: raise RuntimeError('This panel cannot start a remote Ollama server.')
                 executable = shutil.which('ollama') or str(Path(os.environ.get('LOCALAPPDATA',''))/'Programs/Ollama/ollama.exe')
                 arguments = [executable,'serve']; env['OLLAMA_HOST'] = settings.get('OLLAMA_HOST') or 'http://localhost:11434'
+                if settings.get('OLLAMA_MODELS'): env['OLLAMA_MODELS'] = settings['OLLAMA_MODELS']
             else:
                 node = shutil.which('node')
                 if not node: raise RuntimeError('Node.js is not installed or is missing from PATH.')
