@@ -1,0 +1,11 @@
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+faster-whisper==1.1.1
+python-multipart==0.0.9
+requests==2.32.3
+pydantic==2.9.2
+
+# GPU support (Windows): provides cublas64_12.dll / cudnn64_9.dll for
+# CTranslate2 without needing a system-wide CUDA Toolkit install.
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
