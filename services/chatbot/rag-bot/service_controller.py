@@ -116,6 +116,7 @@ class ServiceController:
             pass
 
         found=shutil.which('ngrok')
+        candidates.extend(sorted((local/'Microsoft/WinGet/Packages').glob('Ngrok.Ngrok_*/ngrok.exe')))  # winget, before PATH refreshes
         candidates.extend([
             local/'Microsoft/WinGet/Links/ngrok.exe',
             local/'Programs/ngrok/ngrok.exe',
@@ -192,9 +193,10 @@ class ServiceController:
     def setup_checks(self):
         env=self.settings();checks=[]
         def add(name,ready,detail):checks.append({'name':name,'ready':bool(ready),'detail':detail})
-        node=shutil.which('node')
-        expo_ready=bool(node and (PROJECT/'node_modules/expo/bin/cli').is_file())
-        add('Node.js / Expo',expo_ready,'Ready' if expo_ready else 'Install Node.js and the app dependencies.')
+        if (PROJECT/'package.json').is_file():  # developer copy only; hosts do not need Node
+            node=shutil.which('node')
+            expo_ready=bool(node and (PROJECT/'node_modules/expo/bin/cli').is_file())
+            add('Node.js / Expo',expo_ready,'Ready' if expo_ready else 'Install Node.js and the app dependencies.')
         add('Chatbot Python environment',(BACKEND/'.venv/Scripts/python.exe').is_file(),'Ready' if (BACKEND/'.venv/Scripts/python.exe').is_file() else 'Create the rag-bot virtual environment and install requirements.txt.')
         try:directory,python=voice_settings(env);voice_ready=(directory/'app.py').is_file() and python.is_file()
         except Exception:voice_ready=False
@@ -210,17 +212,26 @@ class ServiceController:
         required=[env.get('CHAT_MODEL') or 'qwen3:4b',env.get('CHAT_EMBED_MODEL') or 'nomic-embed-text']
         missing=[name for name in required if not any(model==name or model==name+':latest' for model in models)]
         add('Ollama models',bool(tags) and not missing,'Installed' if tags and not missing else ('Missing: '+', '.join(missing) if tags else 'Start Ollama to check the configured chat and embedding models.'))
-        db_ready=bool(env.get('SUPABASE_URL') and env.get('SUPABASE_SERVICE_ROLE_KEY'))
-        add('Supabase backend',db_ready,'Configured' if db_ready else 'Set the Supabase URL and server key in the shared .env.')
+        # A host set up by the installer is 'stateless': it needs no server key, and enrollment
+        # supplies the public address and the Ngrok token when the tunnel starts.
+        host=(env.get('GATEWAY_MODE') or '').strip().lower()=='stateless'
+        key_name='SUPABASE_ANON_KEY' if host else 'SUPABASE_SERVICE_ROLE_KEY'
+        db_ready=bool(env.get('SUPABASE_URL') and env.get(key_name))
+        add('Supabase backend',db_ready,'Configured' if db_ready else 'Set the Supabase URL and %s key in the shared .env.'%('public' if host else 'server'))
         key_ready=len(env.get('RAG_API_KEY',''))>=24
         add('Mobile gateway key',key_ready,'Configured' if key_ready else 'Set BB_MOBILE_API_KEY in the shared .env.')
         mobile_endpoint=env.get('EXPO_PUBLIC_RAG_API_URL','').rstrip('/')
         voice_endpoint=env.get('EXPO_PUBLIC_WHISPER_API_URL','').rstrip('/')
         endpoint_ready=(mobile_endpoint.startswith('https://') and mobile_endpoint==voice_endpoint)
-        add('Public HTTPS endpoint',endpoint_ready,'Configured: '+mobile_endpoint if endpoint_ready else 'Start the internet tunnel to configure the account endpoint for mobile and voice.')
+        enrolled=False
+        if host:
+            try:enrolled=node_agent.NodeAgent(env.get('SUPABASE_URL'),env.get('SUPABASE_ANON_KEY')).enrolled
+            except Exception:enrolled=False
+        enroll_first='Enroll this computer under Setup > This computer.'
+        add('Public HTTPS endpoint',endpoint_ready or enrolled,'Configured: '+mobile_endpoint if endpoint_ready else 'Provided when the tunnel starts.' if enrolled else enroll_first if host else 'Start the internet tunnel to configure the account endpoint for mobile and voice.')
         binary=self.ngrok_binary();authenticated=self.ngrok_authenticated()
         add('Ngrok app',bool(binary),'Installed' if binary else 'Not installed. Use the official download link below.')
-        add('Ngrok account token',authenticated,'Configured' if authenticated else 'Not configured. Add your token locally with ngrok config add-authtoken.')
+        add('Ngrok account token',authenticated or enrolled,'Configured' if authenticated else 'Provided by enrollment.' if enrolled else enroll_first if host else 'Not configured. Add your token locally with ngrok config add-authtoken.')
         return checks
     def powershell(self, script, env=None):
         executable = Path(os.environ.get('SystemRoot','C:/Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -394,10 +405,10 @@ class ServiceController:
             raise RuntimeError('A process changed before shutdown and was left alone. Refresh the panel and try again.')
         return title+' stopped.'
 
-    def start_all(self, expo_mode='lan'):
+    def start_all(self, expo_mode='lan', include_expo=True):
         with self.lock:
             messages=[]
-            for key in ['ollama','whisper','api','ngrok','expo']:
+            for key in ['ollama','whisper','api','ngrok']+(['expo'] if include_expo else []):
                 try: messages.append(self.start(key,expo_mode=expo_mode) if key=='expo' else self.start(key))
                 except Exception as error: messages.append(next(s.title for s in self.services() if s.id==key)+': '+str(error))
             return messages

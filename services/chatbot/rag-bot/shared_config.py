@@ -6,6 +6,9 @@ from dotenv import dotenv_values
 BACKEND = Path(__file__).resolve().parent
 PROJECT = BACKEND.parents[2]
 DEFAULT_ENV_FILE = PROJECT.parent / ".env"
+# What apply_runtime_config() itself put in the process. These are copies of the file,
+# so they must not override it once the file changes (switching a model, for one).
+_applied = {}
 
 
 def shared_env_path():
@@ -49,7 +52,7 @@ def normalize_values(shared=None, backend=None, mobile=None):
             result[key.removeprefix("BB_")] = value
     # Explicit process/deployment variables win over local file values.
     for key in tuple(result):
-        if os.environ.get(key):
+        if os.environ.get(key) and os.environ[key] != _applied.get(key):
             result[key] = os.environ[key]
     return {key: str(value) for key, value in result.items() if value not in (None, "")}
 
@@ -65,5 +68,6 @@ def apply_runtime_config():
     config = load_runtime_config()
     # Do not overwrite deployment-level environment variables.
     for key, value in config.items():
-        os.environ.setdefault(key, value)
+        if key not in os.environ:
+            os.environ[key] = _applied[key] = value
     return config

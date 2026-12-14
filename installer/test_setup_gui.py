@@ -131,10 +131,13 @@ class WindowFlowTests(unittest.TestCase):
         fake = mock.MagicMock()
         with mock.patch.object(gui, 'tk', fake), mock.patch.object(gui, 'ttk', fake), \
                 mock.patch.object(gui, 'scrolledtext', fake), mock.patch.object(gui, 'messagebox', fake), \
-                mock.patch.object(gui, 'filedialog', fake):
+                mock.patch.object(gui, 'filedialog', fake), mock.patch.object(gui, 'kit', fake):
             fake.TclError = Exception
+            fake.StringVar.return_value.get.return_value = 'qwen3:4b'
+            fake.BooleanVar.return_value.get.return_value = True
             with tempfile.TemporaryDirectory() as tmp:
                 window = gui.Installer(Path(tmp, 'root'), tmp, dry_run=True)
+                window.show_models()
                 window.begin()
                 window.worker.events.put(('step', 3))
                 window.worker.events.put(('say', 'hello'))
@@ -149,6 +152,20 @@ class WindowFlowTests(unittest.TestCase):
                 window.show_done(False)
                 window.on_close()
                 self.assertTrue(fake.Tk.called)
+
+
+class ModelChoiceTests(unittest.TestCase):
+    def test_model_picked_in_setup_is_saved_and_can_be_changed(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(setup.subprocess, 'run'):
+            runner = setup.Runner(say=lambda *_: None)
+            for model in ('gemma3:4b', 'qwen3:8b'):
+                setup.write_settings(runner, tmp, PUBLIC, False, model)
+                self.assertEqual(setup.chosen_models(tmp)['chat'], model)
+                self.assertEqual(setup.required_ollama_models(model)[0], model)
+            setup.write_settings(runner, tmp, PUBLIC, False, speech_model='medium')
+            self.assertEqual(setup.chosen_models(tmp)['speech'], 'medium')
+            setup.write_settings(runner, tmp, PUBLIC, False)  # no choice made: the earlier one stays
+            self.assertEqual(setup.chosen_models(tmp)['chat'], 'qwen3:8b')
 
 
 class OneProgramTests(unittest.TestCase):

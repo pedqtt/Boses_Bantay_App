@@ -31,7 +31,7 @@ MOBILE = HERE.parent
 RAG_BOT = Path('services/chatbot/rag-bot')
 WHISPER_FILES = ['app.py', 'chat.py', 'chat_search.py', 'extraction.py', 'llm.py', 'summarize.py', 'requirements.txt']
 SKIP_DIRS = {'__pycache__', '.venv', 'venv', '.private', 'docs', 'recordings', 'transcripts', 'node_modules'}
-SKIP_NAMES = re.compile(r'^(test_.*|verify_.*|eval.*|\.env.*|.*\.log|.*\.pyc|.*\.md)$', re.I)
+SKIP_NAMES = re.compile(r'^(test_.*|verify_.*|eval.*|\.env.*|.*\.log|.*\.pyc|.*\.md|dev[_-]tools\..*)$', re.I)
 SECRET_PATTERNS = [
     re.compile(r'eyJ[A-Za-z0-9_-]{30,}'),                       # JWT (Supabase legacy keys)
     re.compile(r'sb_secret_[A-Za-z0-9_-]{10,}'),
@@ -128,14 +128,14 @@ README = """Boses Bantay host setup
 
 1. Unzip this folder anywhere (not inside the zip).
 2. Double-click  Setup-BosesBantay.cmd  and follow the window that opens.
-   It installs the tools, sets up the app and downloads the AI models
-   (several GB; the first run can take 20-40 minutes).
+   Press Install. It installs the tools and sets up the app.
 3. When asked, enter the one-time enrollment code from the Web Admin
    (Services > Computers > Add computer). It expires after 15 minutes,
    so you can also press Enter and enter it later in the app
    (Setup > This computer).
-4. The Services App opens by itself when setup finishes. Later, open it from the
-   "Boses Bantay Services" shortcut on the desktop and press Start all.
+4. The Services App opens by itself when setup finishes. Install the AI models
+   under Models, then press Start all. Later, open the app from the
+   "Boses Bantay Services" shortcut on the desktop.
 
 Keep the computer on and online while it serves residents. Only computers
 approved by a System Administrator can serve; an administrator can revoke a

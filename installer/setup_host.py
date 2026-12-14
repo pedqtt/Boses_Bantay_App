@@ -54,6 +54,7 @@ WINGET_TOOLS = [  # (label, winget id, how to find it afterwards)
 ]
 SHORTCUT_NAME = 'Boses Bantay Services.lnk'
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)  # no flashing console windows when run from the window
+MAX_ROOT = 70  # longest install folder path that stays inside Windows' 260-character limit
 STEPS = ['Check this computer', 'Install tools', 'Copy the app', 'Python and settings', 'AI models', 'Desktop shortcut']
 
 
@@ -106,7 +107,7 @@ def whisper_choice(has_nvidia_gpu):
     return {'WHISPER_MODEL': 'small', 'WHISPER_DEVICE': 'cpu', 'WHISPER_COMPUTE_TYPE': 'int8'}
 
 
-def build_settings(public, root, gpu, local_key=None):
+def build_settings(public, root, gpu, local_key=None, chat_model=None, speech_model=None):
     """Everything the shared .env needs on a host computer. Server keys are deliberately absent."""
     root = Path(root)
     whisper_dir = root / 'whisper-server'
@@ -123,9 +124,12 @@ def build_settings(public, root, gpu, local_key=None):
         'BB_WHISPER_SERVICE_DIR': whisper_dir.as_posix(),
         'BB_WHISPER_PYTHON': (whisper_dir / 'venv' / 'Scripts' / 'python.exe').as_posix(),
         'BB_VOICE_UPSTREAM_URL': 'http://127.0.0.1:8000',
-        'VOICE_LLM_MODEL': CHAT_MODEL,      # reuse the chat model for the optional report helpers
+        'BB_CHAT_MODEL': chat_model or CHAT_MODEL,
+        'VOICE_LLM_MODEL': chat_model or CHAT_MODEL,  # reuse the chat model for the report helpers
     }
     values.update(whisper_choice(gpu))
+    if speech_model:
+        values['WHISPER_MODEL'] = speech_model
     return values
 
 
@@ -251,6 +255,8 @@ def find_tool(name):
         'ngrok': [local / 'Microsoft/WinGet/Links/ngrok.exe', local / 'Programs/ngrok/ngrok.exe'],
         'ffmpeg': [local / 'Microsoft/WinGet/Links/ffmpeg.exe'] + [p / 'ffmpeg/bin/ffmpeg.exe' for p in program_files],
     }.get(name, [])
+    if name == 'ngrok':  # winget's own folder, when no link was made and PATH is not refreshed yet
+        candidates += sorted((local / 'Microsoft/WinGet/Packages').glob('Ngrok.Ngrok_*/ngrok.exe'))
     return next((str(path) for path in candidates if path.is_file()), None)
 
 
@@ -320,10 +326,15 @@ def make_environments(runner, root, gpu):
         runner.run([python, '-m', 'pip', 'install', '--disable-pip-version-check', '-q', '-r', requirements])
 
 
-def write_settings(runner, root, public, gpu):
+def write_settings(runner, root, public, gpu, chat_model=None, speech_model=None):
     env_path = Path(root) / '.env'
     existing = env_path.read_text(encoding='utf-8') if env_path.is_file() else ''
-    merged = merge_env_text(existing, build_settings(public, root, gpu))
+    merged = merge_env_text(existing, build_settings(public, root, gpu, chat_model=chat_model, speech_model=speech_model))
+    if chat_model:  # picked in the setup window, so it replaces an earlier choice
+        for name in ('BB_CHAT_MODEL', 'VOICE_LLM_MODEL'):
+            merged = re.sub(rf'(?m)^{name}=.*$', lambda _: f'{name}={chat_model}', merged)
+    if speech_model:
+        merged = re.sub(r'(?m)^WHISPER_MODEL=.*$', lambda _: f'WHISPER_MODEL={speech_model}', merged)
     if runner.dry_run:
         runner.say('   [dry run] would write ' + str(env_path))
         return env_path
@@ -338,8 +349,17 @@ def write_settings(runner, root, public, gpu):
 
 
 # ------------------------------------------------------------------- models
-def required_ollama_models():
-    return [CHAT_MODEL, EMBED_MODEL]
+def required_ollama_models(chat_model=None):
+    return [chat_model or CHAT_MODEL, EMBED_MODEL]
+
+
+def chosen_models(root):
+    """The chat and speech models saved in this install's settings ({} before setup wrote them)."""
+    try:
+        values = parse_env((Path(root) / '.env').read_text(encoding='utf-8-sig'))
+    except OSError:
+        return {}
+    return {key: values[name] for key, name in (('chat', 'BB_CHAT_MODEL'), ('speech', 'WHISPER_MODEL')) if values.get(name)}
 
 
 def ollama_manifest(models_dir, name):
@@ -440,8 +460,10 @@ def ollama_env(root):
 def ensure_models(runner, root, gpu):
     """Make sure every model is in this install's own folders: keep, copy from this computer, or download."""
     dirs, say = model_dirs(root), runner.say
-    size = whisper_choice(gpu)['WHISPER_MODEL']
+    chosen = chosen_models(root)
+    size = chosen.get('speech') or whisper_choice(gpu)['WHISPER_MODEL']
 
+    say('   Voice reports')
     # Speech model
     if whisper_model_present(dirs['hf'], size):
         say(f'   speech model "{size}": already in {dirs["hf"]}')
@@ -460,7 +482,8 @@ def ensure_models(runner, root, gpu):
             runner.run([python, '-c', code])
 
     # Ollama models
-    names = required_ollama_models()
+    say('   Resident chatbot')
+    names = required_ollama_models(chosen.get('chat'))
     for name in names:
         if ollama_model_complete(dirs['ollama'], name):
             say(f'   AI model {name}: already in {dirs["ollama"]}')
@@ -583,7 +606,7 @@ def default_root():
 
 
 def run_setup(root, package=HERE, skip_models=False, skip_tools=False, skip_enroll=False, dry_run=False,
-              say=print, detail=None, cancel=None, step=None, enrollment=None):
+              say=print, detail=None, cancel=None, step=None, enrollment=None, chat_model=None, speech_model=None):
     """The whole setup. Used by the command line and by the window (setup_gui.py).
 
     step(n)        called as each of the 6 steps begins (n = 1..6), and with 7 when finished
@@ -601,6 +624,8 @@ def run_setup(root, package=HERE, skip_models=False, skip_tools=False, skip_enro
             raise SetupError('This setup is for Windows computers.')
         if not dry_run and not (3, 10) <= sys.version_info[:2] <= (3, 12):
             raise SetupError(f'Python {sys.version_info[0]}.{sys.version_info[1]} is not supported; setup needs Python 3.10 to 3.12.')
+        if not dry_run and len(str(root)) > MAX_ROOT:  # some Python packages nest very deeply
+            raise SetupError('The install folder path is too long for Windows. Choose a shorter one, such as C:\\BosesBantay.')
         public = read_public_config(package)
         say('\nBoses Bantay host setup')
         say(f'Install folder: {root}\n')
@@ -619,13 +644,13 @@ def run_setup(root, package=HERE, skip_models=False, skip_tools=False, skip_enro
         runner.check_cancelled()
         mark(4)
         say('4/6 Setting up Python and settings')
-        write_settings(runner, root, public, gpu)
+        write_settings(runner, root, public, gpu, chat_model, speech_model)
         if not dry_run:
             make_environments(runner, root, gpu)
         mark(5)
         say('5/6 Checking the AI models')
         if skip_models:
-            say('   skipped (run setup again later to download them)')
+            say('   skipped (install them in the app: AI models)')
         else:
             ensure_models(runner, root, gpu)
         mark(6)
@@ -650,7 +675,7 @@ def run_setup(root, package=HERE, skip_models=False, skip_tools=False, skip_enro
         if not dry_run:
             write_marker(root, package_version(package))
         mark(7)
-        say('\nDone. Open "Boses Bantay Services" on the desktop, then press Start all.')
+        say('\nDone. Open "Boses Bantay Services" on the desktop, install the models, then press Start all.')
         return 0
     except SetupError as error:
         say(f'\nSetup stopped: {error}')
