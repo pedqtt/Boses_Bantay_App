@@ -48,6 +48,8 @@ def main():
         return 0
     if args.web:
         open_web();return 0
+    import single_instance
+    if single_instance.send('show'):return 0  # already running, perhaps with its window closed
     from desktop_controls import run
     run()
     return 0

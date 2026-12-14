@@ -1,6 +1,6 @@
 """Boses Bantay host setup, as a guided window (Windows 10/11, standard library only).
 
-Same setup as setup_host.py, shown as a normal installer: Welcome > Choose models > Progress > Enroll > Done.
+Same setup as setup_host.py, shown as a normal installer: Agreement > Requirements > Installing > Approve > Done.
 Started by Setup-BosesBantay.cmd (through pythonw, so no black console window).
 
     pythonw setup_gui.py [--root FOLDER] [--skip-models] [--skip-tools] [--dry-run]
@@ -13,9 +13,11 @@ import os
 import platform
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -56,7 +58,7 @@ def is_progress(line):
 
 class SetupWorker:
     """Runs setup_host.run_setup on a background thread and reports through a queue:
-    ('say', text) ('detail', text) ('step', n) ('ask', error) ('done', exit_code)."""
+    ('say', text) ('detail', text) ('step', n) ('progress', (n, fraction)) ('ask', error) ('done', exit_code)."""
 
     def __init__(self, root, package, skip_models=False, skip_tools=False, dry_run=False, chat_model=None, speech_model=None):
         self.root, self.package = Path(root), Path(package)
@@ -99,7 +101,8 @@ class SetupWorker:
             code = setup.run_setup(
                 self.root, self.package, say=lambda text: put(('say', text)),
                 detail=lambda text: put(('detail', text)), cancel=self.cancel,
-                step=lambda n: put(('step', n)), enrollment=self._enrollment, **self.flags)
+                step=lambda n: put(('step', n)), enrollment=self._enrollment,
+                progress=lambda n, fraction: put(('progress', (n, fraction))), **self.flags)
         except Exception as error:  # never leave the window waiting forever
             put(('say', f'\nSetup stopped: {error}'))
             code = 1
@@ -110,9 +113,94 @@ class SetupWorker:
 BG, WHITE, TEXT, MUTED, BLUE = '#f3f5f9', '#ffffff', '#0d1224', '#454d6b', '#1e3a8a'
 GREEN, AMBER, RED, LINE = '#067647', '#b54708', '#b42318', '#e0e3ef'
 FONT, SEMI = 'Segoe UI', 'Segoe UI Semibold'
-NAV = ('Welcome', 'Installing', 'Approve', 'Done')
-APP_PAGES = ('Services', 'AI models', 'Setup', 'Logs')
-LOW_SPACE_GB = 20
+NAV = ('Agreement', 'Requirements', 'Installing', 'Approve', 'Done')
+TERMS = (
+    ('Purpose',
+     ('This installation configures the computer as a Boses Bantay host, which processes resident chat and '
+      'voice-report requests for the barangay service.',)),
+    ('System Requirements',
+     ('Windows 10 or 11 with an internet connection.',
+      'Python 3.10 to 3.12 (installed automatically if absent).',
+      'A new computer needs up to 16 GB of free disk space, including the AI models.',
+      'An NVIDIA graphics card is optional and speeds up transcription.')),
+    ('Third-Party Software',
+     ('Setup will install, where absent, Python, Ollama (AI model engine), Ngrok (public service address) and '
+      'FFmpeg (audio processing), together with the required Python libraries.',
+      'Setup will accept the licence terms of these products on your behalf. Each remains subject to its '
+      "publisher's terms.")),
+    ('Changes to This Computer',
+     ('Application files, settings and AI models are stored in the selected install folder.',
+      'A "Boses Bantay Services" shortcut is added to the desktop.',
+      'Local services use ports 8000, 8503 and 11435.')),
+    ('AI Models',
+     ('AI models are not included in Setup. They are downloaded later from the Models page of the application.',)),
+    ('Enrollment',
+     ('A one-time code issued by a System Administrator is required before this computer may serve residents.',
+      "The computer's identity is stored encrypted for the current Windows user.")),
+    ('Data and Privacy',
+     ('The administrator receives the computer name, Windows version, application version, service status and '
+      'the names of installed AI models, updated about every 20 seconds while services run.',
+      'Resident chat sessions are stored in the Boses Bantay online database (Supabase).',
+      'Voice recordings are saved temporarily for transcription and then deleted.',
+      'Service logs are kept in the install folder.')),
+    ('Responsibilities',
+     ('The operator shall use only an approved computer and keep it secured, powered on and online while it '
+      'serves residents.',
+      'Resident information shall be kept confidential in accordance with the Data Privacy Act of 2012 '
+      '(Republic Act No. 10173).')),
+    ('Revocation and Removal',
+     ('The administrator may revoke this computer at any time.',
+      'To remove the application, delete the install folder and the desktop shortcut. Third-party tools may be '
+      'uninstalled from Windows Settings.')),
+)
+STEP_DETAILS = ('Python version and graphics card', 'Ollama, Ngrok, FFmpeg', 'Services App and speech service',
+                'Libraries and local settings', 'Installed later, in the app', 'Boses Bantay Services')
+GREY = '#e6e9f0'  # hairlines inside a list
+SIDE_WIDTH, ROW = 212, 46  # the step list
+SPARE_MB = 1024  # room to leave free beyond the measured sizes
+# Measured sizes in MB: (download, space on disk). Tools and libraries from their publishers, December 2026.
+SIZES = {'ollama': (1950, 3472), 'ngrok': (10, 24), 'ffmpeg': (252, 674),
+         'libraries-gpu': (1450, 2660), 'libraries-cpu': (184, 710)}
+MODEL_MB = {'qwen3:4b': 2382, 'nomic-embed-text': 262, 'small': 464, 'large-v3': 2948}
+TOOLS = ('ollama', 'ngrok', 'ffmpeg')
+PRESENT_MB = {'python': 145, 'winget': 145}  # always there by the time this window opens; never added to the total
+
+
+def gb(mb):
+    return f'{mb / 1024:.1f} GB' if mb >= 1000 else f'{mb:.0f} MB'
+
+
+def space_needed(missing, gpu, models):
+    """missing = tools and 'packages' still to install; models = model names still to download.
+    Tools and download caches go on the Windows drive; libraries and models in the install folder."""
+    rows, download, system, folder = {}, 0, 0, 0
+    for tool in TOOLS:
+        if tool in missing:
+            fetched, size = SIZES[tool]
+            rows[tool], download, system = size, download + fetched, system + size + fetched
+    if 'packages' in missing:
+        fetched, size = SIZES['libraries-gpu' if gpu else 'libraries-cpu']
+        rows['packages'], download = size, download + fetched
+        system, folder = system + fetched, folder + size  # pip keeps what it downloaded
+    wanted = sum(MODEL_MB[name] for name in models)
+    if wanted:
+        rows['models'], download, folder = wanted, download + wanted, folder + wanted
+    return {'rows': rows, 'download': download, 'system': system, 'folder': folder, 'total': system + folder,
+            'models': wanted}
+
+
+def disk_sizes(gpu):
+    """What each component occupies on disk, installed or not."""
+    models = setup.required_ollama_models() + [setup.whisper_choice(gpu)['WHISPER_MODEL']]
+    return {**PRESENT_MB, **{tool: SIZES[tool][1] for tool in TOOLS},
+            'packages': SIZES['libraries-gpu' if gpu else 'libraries-cpu'][1],
+            'models': sum(MODEL_MB[name] for name in models)}
+
+
+def missing_models(root, gpu):
+    dirs, speech = setup.model_dirs(root), setup.whisper_choice(gpu)['WHISPER_MODEL']
+    names = [name for name in setup.required_ollama_models() if not setup.ollama_model_complete(dirs['ollama'], name)]
+    return names + ([] if setup.whisper_model_present(dirs['hf'], speech) else [speech])
 
 
 def startup_action(root, package, force_setup=False):
@@ -125,32 +213,78 @@ def startup_action(root, package, force_setup=False):
     return 'app'
 
 
+# key, name, what it is for (shown on the first screen)
+REQUIREMENTS = (
+    ('python', 'Python 3.10 to 3.12', 'Application runtime'),
+    ('winget', 'Windows Package Manager', 'Installs the tools'),
+    ('ollama', 'Ollama', 'AI model engine'),
+    ('ngrok', 'Ngrok', 'Public service address'),
+    ('ffmpeg', 'FFmpeg', 'Audio processing'),
+    ('packages', 'Python packages', 'Chatbot and speech libraries'),
+    ('gpu', 'NVIDIA graphics card', 'Faster transcription (optional)'),
+    ('models', 'AI models', 'Chat and speech models'),
+)
+
+
+def requirement_checks(root):
+    """Yields (key, status words, kind) for this computer; kind is ok, todo, missing or note."""
+    tool = lambda found: ('Installed', 'ok') if found else ('Will be installed', 'todo')
+    version = '.'.join(str(part) for part in sys.version_info[:3])
+    supported = (3, 10) <= sys.version_info[:2] <= (3, 12)
+    yield 'python', f'Installed ({version})' if supported else f'{version} not supported', 'ok' if supported else 'missing'
+    found = {name: bool(setup.find_tool(name)) for name in ('ollama', 'ffmpeg')}
+    yield ('ollama', *tool(found['ollama']))
+    yield ('ffmpeg', *tool(found['ffmpeg']))
+    found['ngrok'] = bool(setup.ngrok_ready())  # runs the agent to read its version
+    old = not found['ngrok'] and bool(setup.find_tool('ngrok'))
+    yield ('ngrok', 'Will be updated', 'todo') if old else ('ngrok', *tool(found['ngrok']))
+    if shutil.which('winget'):
+        yield 'winget', 'Installed', 'ok'
+    elif found['ollama'] and found['ffmpeg']:
+        yield 'winget', 'Not needed', 'note'
+    else:
+        yield 'winget', 'Get "App Installer" from Microsoft Store', 'missing'
+    yield ('packages', *tool(setup.is_installed(root)))
+    gpu = setup.has_nvidia_gpu(None)
+    yield 'gpu', 'Found' if gpu else 'Not found', 'ok' if gpu else 'note'
+    needed = missing_models(root, gpu)
+    yield 'models', 'After setup' if needed else 'Installed', 'note' if needed else 'ok'
+    yield 'space', (gpu, needed), 'data'
+
+
 class Installer:
     def __init__(self, root, package, **flags):
         self.install_root = Path(root)
         self.package, self.flags = package, flags
         self.worker = None
         self.step_widgets = []
+        self.failure, self.current_step, self.need = '', 1, None
         self.window = tk.Tk()
-        self.window.title('BosesBantay Services App')
-        self.window.configure(bg=BG)
-        self.window.minsize(1000, 660)
-        self.center(1140, 780)
+        self.window.title('BosesBantay Setup')
+        self.window.minsize(900, 700)
+        self.center(900, 700)
         self.window.protocol('WM_DELETE_WINDOW', self.on_close)
-        # the Services App itself, with only Setup open until this computer is installed
-        self.shell = kit.Shell(self.window, APP_PAGES, footer='Other pages open after setup.')
-        for name, button in self.shell.nav.items():
-            if name != 'Setup':
-                button.configure(state='disabled', cursor='arrow')
-        self.shell.select('Setup', subtitle='Host installation.')
-        self.nav = {}
-        for name in NAV:
-            label = tk.Label(self.shell.side_extra, text=name, bg=kit.SIDE, fg=kit.SIDE_DIM, font=(FONT, 11))
-            label.pack(anchor='w', pady=2)
-            self.nav[name] = label
-        self.body = self.shell.body
+        kit.style(self.window)
+        self.window.configure(bg=WHITE)
+        self.stage = ('Agreement', False)
+        side = tk.Frame(self.window, bg=BG, width=SIDE_WIDTH)
+        side.pack(side='left', fill='y')
+        side.pack_propagate(False)
+        tk.Label(side, text='BosesBantay', bg=BG, fg=TEXT, font=(SEMI, 15)).pack(anchor='w', padx=24, pady=(24, 0))
+        tk.Label(side, text='Setup', bg=BG, fg=MUTED, font=(FONT, 11)).pack(anchor='w', padx=24)
+        tk.Frame(side, bg=kit.LINE, height=1).pack(fill='x', pady=(18, 14))
+        self.steps = tk.Canvas(side, bg=BG, width=SIDE_WIDTH, height=len(NAV) * ROW, highlightthickness=0, borderwidth=0)
+        self.steps.pack(fill='x')
+        self.count = tk.Label(side, text='', bg=BG, fg=MUTED, font=(FONT, 10))
+        self.count.pack(side='bottom', anchor='w', padx=24, pady=22)
+        tk.Frame(self.window, bg=kit.LINE, width=1).pack(side='left', fill='y')
+        self.main = tk.Frame(self.window, bg=WHITE)
+        self.main.pack(side='left', fill='both', expand=True)
+        self.footer = tk.Frame(self.main, bg=WHITE)
+        self.footer.pack(side='bottom', fill='x')
         self.page = None
-        self.show_welcome()
+        self.agree_var = tk.StringVar(value='')
+        self.show_terms()
 
     # ---------------------------------------------------------------- look
     def center(self, width, height):
@@ -161,87 +295,276 @@ class Installer:
         except Exception:
             self.window.geometry(f'{width}x{height}')
 
-    def set_nav(self, name):
-        for label, widget in self.nav.items():
-            widget.configure(fg=kit.SIDE_ON if label == name else kit.SIDE_DIM)
+    def rule(self, parent, **pack):
+        line = tk.Frame(parent, bg=kit.LINE, height=1)
+        line.pack(fill='x', **pack)
+        return line
 
-    def set_badge(self, text, fg=MUTED, bg='#eef1f6'):
-        self.shell.set_badge(text, fg, bg)
+    def text(self, parent, words='', fg=TEXT, size=11, bold=False, wrap=620, **pack):
+        options = dict(anchor='w', fill='x')
+        options.update(pack)
+        label = tk.Label(parent, text=words, bg=WHITE, fg=fg, font=(SEMI if bold else FONT, size), anchor='w',
+                         justify='left', wraplength=wrap, borderwidth=0, padx=0)
+        label.pack(**options)
+        return label
 
-    # ---------------------------------------------------------------- helpers
-    def new_page(self, nav, badge=None):
-        self.set_nav(nav)
-        if badge:
-            self.set_badge(*badge)
+    def paint_steps(self):
+        """The steps as a timeline: a track that fills as you go, the current one on a soft highlight."""
+        step, finished = self.stage
+        current = NAV.index(step)
+        self.count.configure(text='Completed' if finished else f'Step {current + 1} of {len(NAV)}')
+        self.steps.delete('all')
+        size, x = 22, 26
+        for index, name in enumerate(NAV):
+            done = finished or index < current
+            now = not done and index == current
+            middle = index * ROW + ROW // 2
+            if index < len(NAV) - 1:
+                self.steps.create_line(x + size // 2, middle + size // 2 + 4, x + size // 2, middle + ROW - size // 2 - 4,
+                                       width=2, fill=BLUE if done else kit.LINE)
+            picture = kit.rounded(self.steps, size, size, size / 2, BLUE if done or now else WHITE, BG,
+                                  None if done or now else kit.LINE)
+            self.steps.create_image(x, middle - size // 2, image=picture, anchor='nw')
+            self.steps.create_text(x + size // 2, middle, text='\u2713' if done else str(index + 1),
+                                   fill=WHITE if done or now else MUTED, font=(SEMI, 9))
+            self.steps.create_text(x + size + 14, middle, text=name, anchor='w',
+                                   fill=BLUE if now else TEXT if done else MUTED, font=(SEMI if now else FONT, 11))
+
+    def new_page(self, step, title, subtitle='', finished=False):
+        self.stage = (step, finished)
+        self.paint_steps()
         self.step_widgets = []
         if self.page is not None:
             self.page.destroy()
-        self.page = ttk.Frame(self.body)
-        self.page.pack(fill='both', expand=True)
+        for child in list(self.footer.winfo_children()):
+            child.destroy()
+        self.page = tk.Frame(self.main, bg=WHITE)
+        self.page.pack(fill='both', expand=True, padx=32, pady=(18, 0))
+        self.text(self.page, title, size=17, bold=True)
+        if subtitle:
+            self.text(self.page, subtitle, fg=MUTED, pady=(2, 0))
+        self.rule(self.page, pady=(12, 12))
         return self.page
 
-    def card(self, page, expand=False):
-        card = tk.Frame(page, bg=WHITE, highlightbackground=LINE, highlightthickness=1)
-        card.pack(fill='both' if expand else 'x', expand=expand, pady=(0, 12))
-        return card
-
-    def label(self, parent, text='', style='Body.TLabel', pady=(8, 0), **options):
-        widget = ttk.Label(parent, text=text, style=style, wraplength=740, justify='left', **options)
-        widget.pack(anchor='w', padx=22, pady=pady)
-        return widget
-
-    def buttons(self, page, *items):
+    def buttons(self, *items, note=''):
         """items = (label, command, primary?) left to right, at the bottom right."""
-        bar = tk.Frame(page, bg=BG)
-        bar.pack(side='bottom', fill='x', pady=(4, 0))
+        self.rule(self.footer)
+        bar = tk.Frame(self.footer, bg=WHITE)
+        bar.pack(fill='x', padx=32, pady=14)
         made = []
         for label, command, *primary in reversed(items):
             button = kit.Button(bar, label, command, 'primary' if primary and primary[0] else 'secondary')
-            button.pack(side='right', padx=(7, 0))
+            button.pack(side='right', padx=(8, 0))
             made.append(button)
+        if note:
+            tk.Label(bar, text=note, bg=WHITE, fg=MUTED, font=(FONT, 10)).pack(side='left')
         return list(reversed(made))
 
-    def fact(self, parent, title, text):
-        row = tk.Frame(parent, bg=WHITE)
-        row.pack(fill='x', padx=22, pady=(12, 0))
-        tk.Label(row, text='\u25CF', bg=WHITE, fg=BLUE, font=(FONT, 11)).pack(side='left', anchor='n', padx=(0, 10), pady=(3, 0))
-        column = tk.Frame(row, bg=WHITE)
-        column.pack(side='left', fill='x', expand=True)
-        ttk.Label(column, text=title, style='CardTitle.TLabel').pack(anchor='w')
-        ttk.Label(column, text=text, style='Muted.TLabel', wraplength=740, justify='left').pack(anchor='w')
+    # -------------------------------------------------------------- agreement
+    def show_terms(self):
+        page = self.new_page('Agreement', 'Installation Agreement', 'Read the agreement, then choose an option below.')
+        self.next_button = self.buttons(('Cancel', self.window.destroy), ('Next', self.show_welcome, True))[1]
+        look = ttk.Style(self.window)
+        look.configure('Agree.TRadiobutton', background=WHITE, foreground=TEXT, font=(FONT, 11), focuscolor=BLUE,
+                       indicatorsize=14, indicatormargin=(0, 0, 8, 0))
+        look.map('Agree.TRadiobutton', background=[('active', WHITE)], indicatorforeground=[('selected', BLUE)])
+        row = tk.Frame(page, bg=WHITE)
+        row.pack(side='bottom', fill='x', pady=(10, 14))  # placed first, so the box never hides it
+        for value, words in (('yes', 'I agree to these terms'), ('no', 'I do not agree')):
+            ttk.Radiobutton(row, text=words, value=value, variable=self.agree_var, style='Agree.TRadiobutton',
+                            command=self.update_agreement).pack(side='left', padx=(0, 28))
+        self.read_hint = tk.Label(row, text='Scroll to read all sections', bg=WHITE, fg=MUTED, font=(FONT, 10), padx=0)
+        self.read_hint.pack(side='right')
+        self.terms_box(page)
+        self.update_agreement()
 
-    # ---------------------------------------------------------------- welcome
+    def terms_box(self, parent):
+        """The whole agreement as a numbered document in a scrolling, read-only box."""
+        holder = tk.Frame(parent, bg=kit.LINE, padx=1, pady=1)
+        holder.pack(fill='both', expand=True)
+        box = tk.Text(holder, height=10, wrap='word', bg=WHITE, fg=MUTED, font=(FONT, 11), relief='flat',
+                      borderwidth=0, highlightthickness=0, padx=22, pady=14, cursor='arrow')
+        scroll = ttk.Scrollbar(holder, orient='vertical', command=box.yview, style='Slim.Vertical.TScrollbar')
+
+        def moved(first, last):
+            scroll.set(first, last)
+            if float(last) >= 0.995:  # the reader reached the end
+                self.read_hint.configure(text='End of agreement', fg=GREEN)
+
+        box.configure(yscrollcommand=moved)
+        scroll.pack(side='right', fill='y')
+        box.pack(side='left', fill='both', expand=True)
+        box.tag_configure('name', foreground=TEXT, font=(SEMI, 12), justify='center')
+        box.tag_configure('sub', foreground=MUTED, font=(FONT, 10), justify='center', spacing3=8)
+        box.tag_configure('title', foreground=TEXT, font=(SEMI, 11), spacing1=14, spacing3=4)
+        box.tag_configure('item', lmargin1=4, lmargin2=34, spacing3=5, tabs=(34,))
+        box.insert('end', 'BOSES BANTAY HOST INSTALLATION AGREEMENT\n', 'name')
+        box.insert('end', 'Between the operator of this computer and the Boses Bantay System Administrator\n', 'sub')
+        for number, (title, items) in enumerate(TERMS, start=1):
+            box.insert('end', f'{number}.  {title.upper()}\n', 'title')
+            for index, words in enumerate(items, start=1):
+                box.insert('end', f'{number}.{index}\t{words}\n', 'item')
+        box.configure(state='disabled')
+        self.terms_text = box
+
+    def update_agreement(self):
+        """Next opens only after 'I agree'."""
+        self.next_button.configure(state='normal' if self.agree_var.get() == 'yes' else 'disabled')
+
+    # ----------------------------------------------------------- requirements
     def show_welcome(self):
-        page = self.new_page('Welcome', ('Ready to install', MUTED, '#f2f5f9'))
-        card = self.card(page)
-        self.label(card, 'Set up this computer as a host', 'Heading.TLabel', pady=(20, 0))
-        self.label(card, 'This installs everything the Services App needs, then opens it for you. '
-                         'A "Boses Bantay Services" shortcut is added to your desktop.', 'Muted.TLabel', pady=(4, 0))
-        self.fact(card, 'Everything stays in one folder', 'Nothing else on this computer is changed or reused.')
-        self.fact(card, 'AI models come afterwards', 'When the app opens, go to Models and press Install. You need an internet connection.')
-        self.fact(card, 'Windows may ask for permission', 'Choose Yes, and leave this window open until it says "All set".')
-        self.label(card, 'Install folder', 'CardTitle.TLabel', pady=(22, 0))
-        row = tk.Frame(card, bg=WHITE)
-        row.pack(fill='x', padx=22, pady=(6, 0))
+        page = self.new_page('Requirements', 'System Requirements', 'What this computer has, and what Setup will add.')
+        self.install_button = self.buttons(
+            ('Cancel', self.window.destroy), ('Back', self.show_terms), ('Install', self.begin, True),
+            note='Select Yes if Windows asks for permission.')[2]
+        totals = tk.Frame(page, bg=WHITE)
+        totals.pack(fill='x')
+        self.need_value, self.need_note = self.total(totals, 'Space needed')
+        self.download_value, self.download_note = self.total(totals, 'To download')
+        self.space_label, self.drive_note = self.total(totals, 'Free on this drive', last=True)
+
+        table = tk.Frame(page, bg=WHITE)
+        table.pack(fill='x', pady=(8, 0))
+        table.columnconfigure(0, minsize=196)
+        table.columnconfigure(1, weight=1)
+        table.columnconfigure(2, minsize=70)
+        table.columnconfigure(3, minsize=132)
+        self.status_labels, self.size_labels, self.group_totals = {}, {}, []
+        names = {key: (name, use) for key, name, use in REQUIREMENTS}
+        line = 0
+        for group, keys in (('SOFTWARE', ('python', 'winget', 'ollama', 'ngrok', 'ffmpeg', 'packages')),
+                            ('HARDWARE AND MODELS', ('gpu', 'models'))):
+            for column, words in ((0, group), (2, 'Size'), (3, 'Status')):
+                tk.Label(table, text=words, bg=WHITE, fg=MUTED, font=(SEMI, 9), padx=0).grid(
+                    row=line, column=column, sticky='e' if column > 1 else 'w', pady=(6, 1))
+            tk.Frame(table, bg=kit.LINE, height=1).grid(row=line + 1, column=0, columnspan=4, sticky='ew')
+            line += 2
+            for key in keys:
+                name, use = names[key]
+                tk.Label(table, text=name, bg=WHITE, fg=TEXT, font=(SEMI, 10), padx=0).grid(row=line, column=0, sticky='w', pady=2)
+                tk.Label(table, text=use, bg=WHITE, fg=MUTED, font=(FONT, 10)).grid(row=line, column=1, sticky='w')
+                size = tk.Label(table, text='', bg=WHITE, fg=TEXT, font=(FONT, 10), padx=0)
+                size.grid(row=line, column=2, sticky='e')
+                status = tk.Label(table, text='Checking...', bg=WHITE, fg=MUTED, font=(SEMI, 10), padx=0)
+                status.grid(row=line, column=3, sticky='e')
+                tk.Frame(table, bg=GREY, height=1).grid(row=line + 1, column=0, columnspan=4, sticky='ew')
+                self.status_labels[key], self.size_labels[key] = status, size
+                line += 2
+            words = 'Total software' if group == 'SOFTWARE' else 'Total models'
+            tk.Label(table, text=words, bg=WHITE, fg=TEXT, font=(SEMI, 10), padx=0).grid(row=line, column=0, sticky='w', pady=2)
+            amount = tk.Label(table, text='...', bg=WHITE, fg=BLUE, font=(SEMI, 11), padx=0)
+            amount.grid(row=line, column=2, sticky='e')
+            self.group_totals.append((keys, amount))
+            line += 1
+        tk.Frame(table, bg=TEXT, height=1).grid(row=line, column=0, columnspan=4, sticky='ew', pady=(6, 0))
+        tk.Label(table, text='TOTAL', bg=WHITE, fg=TEXT, font=(SEMI, 11), padx=0).grid(row=line + 1, column=0, sticky='w', pady=3)
+        tk.Label(table, text='All software and models', bg=WHITE, fg=MUTED, font=(FONT, 10)).grid(row=line + 1, column=1, sticky='w')
+        self.grand_total = tk.Label(table, text='...', bg=WHITE, fg=BLUE, font=(SEMI, 13), padx=0)
+        self.grand_total.grid(row=line + 1, column=2, sticky='e')
+        self.need = None
+
+        row = tk.Frame(page, bg=WHITE)
+        row.pack(fill='x', pady=(12, 0))
+        tk.Label(row, text='Install to', bg=WHITE, fg=TEXT, font=(SEMI, 10), padx=0).pack(side='left', padx=(0, 12))
         self.folder_var = tk.StringVar(value=str(self.install_root))
+        kit.Button(row, 'Change...', self.choose_folder).pack(side='right', padx=(8, 0))
         ttk.Entry(row, textvariable=self.folder_var, state='readonly').pack(side='left', fill='x', expand=True)
-        kit.Button(row, 'Change...', self.choose_folder).pack(side='left', padx=(8, 0))
-        self.space_label = ttk.Label(card, text='', style='Muted.TLabel', wraplength=780, justify='left')
-        self.space_label.pack(anchor='w', padx=22, pady=(8, 20))
+        self.space_warning = ttk.Label(page, text='', style='Warn.TLabel', wraplength=620, justify='left')
         self.update_space()
-        self.buttons(page, ('Cancel', self.window.destroy), ('Install', self.begin, True))
+        self.check_requirements()
+
+    def total(self, parent, title, last=False):
+        """One figure in the summary strip; returns (value label, note label)."""
+        box = kit.card(parent, side='left', fill='x', expand=True, pady=0, padx=(0, 0 if last else 10))
+        tk.Label(box, text=title, bg=WHITE, fg=MUTED, font=(FONT, 9), padx=0).pack(anchor='w', padx=14, pady=(7, 0))
+        value = tk.Label(box, text='...', bg=WHITE, fg=TEXT, font=(SEMI, 15), padx=0, pady=0)
+        value.pack(anchor='w', padx=14)
+        note = tk.Label(box, text=' ', bg=WHITE, fg=MUTED, font=(FONT, 9), padx=0)
+        note.pack(anchor='w', padx=14, pady=(0, 7))
+        return value, note
+
+    def check_requirements(self):
+        """Look for each tool without freezing the window."""
+        results = queue.Queue()
+        labels, root = self.status_labels, self.install_root
+
+        def work():
+            try:
+                for item in requirement_checks(root):
+                    results.put(item)
+            except Exception:  # a failed check must not block setup
+                pass
+            results.put(None)
+
+        def show():
+            if labels is not self.status_labels or not labels['python'].winfo_exists():
+                return
+            while not results.empty():
+                item = results.get()
+                if item is None:
+                    for label in labels.values():
+                        if label.cget('text') == 'Checking...':
+                            label.configure(text='Checked during setup')
+                    return
+                key, words, kind = item
+                if key == 'space':
+                    self.show_space(*words)
+                    continue
+                labels[key].configure(text=words, fg={'ok': GREEN, 'todo': BLUE, 'missing': RED, 'note': MUTED}[kind])
+            self.window.after(100, show)
+
+        threading.Thread(target=work, daemon=True).start()
+        self.window.after(100, show)
+
+    def show_space(self, gpu, models):
+        """Fill in what each missing item takes, and the totals."""
+        missing = {key for key, label in self.status_labels.items()
+                   if label.cget('text') in ('Will be installed', 'Will be updated')}
+        self.need = dict(space_needed(missing, gpu, models), gpu=gpu)
+        sizes = disk_sizes(gpu)
+        for key, label in self.size_labels.items():  # installed things show their size too, in grey
+            label.configure(text=gb(sizes[key]) if key in sizes else '-', fg=TEXT if key in self.need['rows'] else MUTED)
+        for keys, label in self.group_totals:
+            label.configure(text=gb(sum(sizes.get(key, 0) for key in keys)))
+        self.grand_total.configure(text=gb(sum(sizes.values())))
+        self.need_value.configure(text=gb(self.need['total']))
+        self.need_note.configure(text='Only what is not installed yet')
+        self.download_value.configure(text=gb(self.need['download']))
+        self.download_note.configure(text='Over your internet connection')
+        self.update_space()
 
     def update_space(self):
         try:
             free = setup.free_gb(self.install_root)
+            system_free = setup.free_gb(setup.default_root())
         except OSError:
             self.space_label.configure(text='')
+            self.space_warning.pack_forget()
             return
-        if free < LOW_SPACE_GB:
-            self.space_label.configure(style='Warn.TLabel', text=f'Only {free:.0f} GB free on this drive. The install needs roughly {LOW_SPACE_GB} GB. '
-                                                                   'Choose a folder on another drive with Change... if you can.')
+        problem = ''
+        if self.need:
+            if self.install_root.anchor.lower() == setup.default_root().anchor.lower():
+                if free * 1024 < self.need['total'] + SPARE_MB:
+                    problem = f"Not enough space: free up {gb(self.need['total'] + SPARE_MB - free * 1024)} more."
+            elif free * 1024 < self.need['folder'] + SPARE_MB:
+                problem = f"The install folder's drive needs {gb(self.need['folder'] + SPARE_MB)} free."
+            elif system_free * 1024 < self.need['system'] + SPARE_MB:
+                problem = f"The Windows drive also needs {gb(self.need['system'] + SPARE_MB)} free for tools."
+        self.space_label.configure(text=f'{free:.0f} GB', fg=AMBER if problem else TEXT)
+        short = problem.startswith(('Not enough', 'The '))
+        self.drive_note.configure(text='Not enough space' if short else 'Enough space' if self.need else ' ',
+                                  fg=AMBER if short else GREEN)
+        blocked = [label.cget('text') for label in self.status_labels.values() if label.cget('fg') == RED]
+        self.install_button.configure(state='disabled' if problem or blocked else 'normal')
+        if not problem and blocked:
+            problem = f'Fix this first: {blocked[0]}.'
+            self.space_warning.configure(text=problem)
+            self.space_warning.pack(anchor='w', pady=(6, 0))
+        elif problem:
+            self.space_warning.configure(text=problem)
+            self.space_warning.pack(anchor='w', pady=(6, 0))
         else:
-            self.space_label.configure(style='Muted.TLabel', text=f'{free:.0f} GB free on this drive.')
+            self.space_warning.pack_forget()
 
     def choose_folder(self):
         chosen = filedialog.askdirectory(title='Choose the install folder', initialdir=str(self.install_root.parent))
@@ -250,120 +573,85 @@ class Installer:
             self.folder_var.set(str(self.install_root))
             self.update_space()
 
-    # ----------------------------------------------------------------- models
-    def show_models(self):
-        """One row per feature: what it does, which model, how big."""
-        page = self.new_page('Choose models', ('Ready to install', MUTED, '#eef1f6'))
-        card = self.card(page)
-        self.label(card, 'Choose models', 'Heading.TLabel', pady=(16, 0))
-        self.label(card, 'Models can be changed later under Models.', 'Muted.TLabel', pady=(2, 8))
-        table = tk.Frame(card, bg=WHITE)
-        table.pack(fill='x', padx=22)
-        table.columnconfigure(0, weight=1)
-        saved = setup.chosen_models(self.install_root)
-        gpu = setup.has_nvidia_gpu(None)
-        self.model_var = tk.StringVar(value=saved.get('chat') or setup.CHAT_MODEL)
-        self.speech_var = tk.StringVar(value=saved.get('speech') or setup.whisper_choice(gpu)['WHISPER_MODEL'])
-        groups = (('Required', [('Search model', 'Fixed', 'search', setup.EMBED_MODEL, None, '')]),
-                  ('Selectable', [('Answer model', 'Chatbot replies', 'answer', self.model_var,
-                                    [n for n, _, _ in models.CHAT_CATALOG], 'normal'),
-                                   ('Speech model', 'Voice reports', 'speech', self.speech_var,
-                                    models.SPEECH_SIZES, 'readonly')]),
-                  ('Optional', [('Report assistant', 'Not yet in use', 'helper', 'Off', None, '')]))
-        line, self.size_labels = 0, []
-        for tag, rows in groups:
-            head = tk.Frame(table, bg=WHITE)
-            head.grid(row=line, column=0, columnspan=3, sticky='ew', pady=(4, 0))
-            tk.Label(head, text=tag.upper(), bg=WHITE, fg=MUTED, font=(SEMI, 10), padx=8, pady=3).pack(side='left')
-            line += 1
-            for title, about, key, value, options, state in rows:
-                name = tk.Frame(table, bg=WHITE)
-                name.grid(row=line, column=0, sticky='w', padx=8, pady=4)
-                top = tk.Frame(name, bg=WHITE)
-                top.pack(anchor='w')
-                ttk.Label(top, text=title, style='CardTitle.TLabel').pack(side='left')
-                kit.Help(top, key).pack(side='left', padx=6)
-                ttk.Label(name, text=about, style='Muted.TLabel', wraplength=340, justify='left').pack(anchor='w')
-                if options is None:
-                    ttk.Label(table, text=value, style='Body.TLabel').grid(row=line, column=1, sticky='w', padx=8)
-                else:
-                    combo = ttk.Combobox(table, textvariable=value, values=list(options), width=28, state=state)
-                    combo.grid(row=line, column=1, sticky='w', padx=8)
-                    for event in ('<<ComboboxSelected>>', '<KeyRelease>'):
-                        combo.bind(event, lambda _e: self.update_total())
-                size = ttk.Label(table, text='', style='Body.TLabel')
-                size.grid(row=line, column=2, sticky='e', padx=8)
-                self.size_labels.append(size)
-                line += 1
-        self.total_label = ttk.Label(card, text='', style='CardTitle.TLabel')
-        self.total_label.pack(anchor='w', padx=22, pady=(10, 0))
-        self.download_var = tk.BooleanVar(value=not self.flags.get('skip_models'))
-        tk.Checkbutton(card, text='Download now', bg=WHITE, fg=TEXT,
-                       activebackground=WHITE, font=(FONT, 12), variable=self.download_var,
-                       command=self.update_total).pack(anchor='w', padx=18, pady=(4, 14))
-        self.update_total()
-        self.buttons(page, ('Back', self.show_welcome), ('Install', self.begin, True))
-
-    def update_total(self):
-        chat = models.size_of(str(self.model_var.get()).strip())
-        speech = models.size_of(str(self.speech_var.get()))
-        sizes = (models.EMBED_SIZE, chat, speech, 0)  # in the order of the rows
-        for label, size in zip(self.size_labels, sizes):
-            label.configure(text='None' if size == 0 else 'Unknown' if size is None else f'{size} GB')
-        total = sum(size or 0 for size in sizes)
-        try:
-            free = f' · {setup.free_gb(self.install_root):.0f} GB free on this drive'
-        except OSError:
-            free = ''
-        now = 'to download' if self.download_var.get() else 'to download later'
-        self.total_label.configure(text=f'About {total:.1f} GB {now}{free}')
-
     # --------------------------------------------------------------- progress
+    def progress_bar(self, page):
+        self.bar = ttk.Progressbar(page, mode='determinate', maximum=100, style='Blue.Horizontal.TProgressbar')
+        self.bar.pack(fill='x', pady=(6, 14))
+
+    def step_weights(self):
+        """Roughly how long each step takes, so the percentage moves at a believable pace."""
+        need = self.need or {'rows': {}}
+        tools = sum(SIZES[tool][0] for tool in TOOLS if tool in need['rows'])
+        libraries = SIZES['libraries-gpu' if need.get('gpu') else 'libraries-cpu'][0] if 'packages' in need['rows'] else 0
+        return (2, 3 + tools / 25, 3, 4 + libraries / 15, 0, 2)
+
     def begin(self):
-        flags = dict(self.flags, skip_models=True)  # models are installed from the app
-        if hasattr(self, 'model_var'):  # the optional model page was used
-            model = str(self.model_var.get()).strip()
-            if not models.valid_name(model):
-                messagebox.showinfo('Chat model', 'Choose a model from the list, or type a name such as qwen3:8b.')
-                return
-            flags.update(skip_models=not self.download_var.get(), chat_model=model, speech_model=str(self.speech_var.get()))
-        self.worker = SetupWorker(self.install_root, self.package, **flags)
-        page = self.new_page('Installing', ('Installing\u2026', AMBER, '#f9f1e3'))
-        card = self.card(page, expand=True)
-        self.label(card, 'Installing', 'Heading.TLabel', pady=(20, 0))
+        self.worker = SetupWorker(self.install_root, self.package, **dict(self.flags, skip_models=True))  # models come later
+        self.weights = self.step_weights()
+        page = self.new_page('Installing', 'Installing', 'This takes a few minutes. Keep this window open.')
+        self.details_button, self.stop_button = self.buttons(('Show details', self.toggle_details), ('Cancel', self.on_cancel))
         self.status = tk.StringVar(value='Starting...')
-        self.step_line = tk.StringVar(value='')
-        self.label(card, textvariable=self.step_line, style='CardTitle.TLabel', pady=(10, 0))
-        self.label(card, textvariable=self.status, style='Muted.TLabel', pady=(2, 0))
-        self.bar = ttk.Progressbar(card, mode='indeterminate', style='Blue.Horizontal.TProgressbar')
-        self.bar.pack(fill='x', padx=22, pady=(14, 10))
-        self.bar.start(15)
-        grid = tk.Frame(card, bg=WHITE)
-        grid.pack(fill='x', padx=22)
-        for row, name in enumerate(setup.STEPS):
-            mark = ttk.Label(grid, text='\u25CB', style='Muted.TLabel', width=3)
-            mark.grid(row=row, column=0, sticky='w', pady=3)
-            title = ttk.Label(grid, text=name, style='Muted.TLabel')
-            title.grid(row=row, column=1, sticky='w')
+        self.step_line = tk.StringVar(value='Preparing')
+        head = tk.Frame(page, bg=WHITE)
+        head.pack(fill='x')
+        self.percent_label = tk.Label(head, text='0%', bg=WHITE, fg=BLUE, font=(SEMI, 20), padx=0)
+        self.percent_label.pack(side='right')
+        ttk.Label(head, textvariable=self.step_line, style='CardTitle.TLabel').pack(side='left')
+        self.progress_bar(page)
+        line = tk.Frame(page, bg=WHITE)
+        line.pack(fill='x', pady=(0, 12))
+        self.elapsed_label = tk.Label(line, text='', bg=WHITE, fg=MUTED, font=(FONT, 10), padx=0)
+        self.elapsed_label.pack(side='right')
+        tk.Label(line, textvariable=self.status, bg=WHITE, fg=MUTED, font=(FONT, 10), anchor='w', width=60,
+                 padx=0).pack(side='left', fill='x', expand=True)  # one line: long tool output is cut, not wrapped
+        self.steps_holder = tk.Frame(page, bg=WHITE)
+        self.steps_holder.pack(fill='x')
+        self.state_labels = []
+        for number, name in enumerate(setup.STEPS, start=1):
+            row = tk.Frame(self.steps_holder, bg=WHITE)
+            row.pack(fill='x', pady=4)
+            mark = kit.StepDot(row, number)
+            mark.pack(side='left')
+            words = tk.Frame(row, bg=WHITE)
+            words.pack(side='left', padx=(12, 0))
+            title = ttk.Label(words, text=name, style='Muted.TLabel')
+            title.pack(anchor='w')
+            tk.Label(words, text=STEP_DETAILS[number - 1], bg=WHITE, fg=MUTED, font=(FONT, 9), padx=0).pack(anchor='w')
+            state = tk.Label(row, text='Waiting', bg=WHITE, fg=MUTED, font=(SEMI, 10), padx=0)
+            state.pack(side='right')
+            self.state_labels.append(state)
             self.step_widgets.append((mark, title))
+            self.rule(self.steps_holder) if number < len(setup.STEPS) else None
+        self.log = scrolledtext.ScrolledText(page, height=8, state='disabled', font=('Consolas', 10), wrap='word',
+                                             bg=BG, relief='flat', borderwidth=0)
         self.details_open = False
-        self.details_button = kit.Button(card, 'Show details', self.toggle_details, width=110)
-        self.details_button.pack(anchor='w', padx=22, pady=(14, 0))
-        self.log_holder = card
-        self.log = scrolledtext.ScrolledText(card, height=8, state='disabled', font=('Consolas', 11), wrap='word',
-                                             bg='#f8fafc', relief='flat', borderwidth=1)
         self.last_was_progress = False
-        self.stop_button = self.buttons(page, ('Cancel', self.on_cancel))[0]
+        self.current_step, self.done_share, self.failure = 1, 0.0, ''
+        self.started = time.monotonic()
         self.worker.start()
         self.poll()
 
+    def set_progress(self, n, fraction):
+        """Show how far step n is, and the whole setup. The percentage never goes backwards."""
+        if not self.step_widgets or not 1 <= n <= len(self.weights):
+            return
+        fraction = min(max(fraction, 0), 1)
+        share = (sum(self.weights[:n - 1]) + self.weights[n - 1] * fraction) / sum(self.weights)
+        self.done_share = max(self.done_share, min(share, 0.99))
+        self.bar['value'] = self.done_share * 100
+        self.percent_label.configure(text=f'{int(self.done_share * 100)}%')
+        if fraction:
+            self.state_labels[n - 1].configure(text=f'{int(fraction * 100)}%', fg=BLUE)
+
     def toggle_details(self):
         self.details_open = not self.details_open
-        if self.details_open:
-            self.log.pack(fill='both', expand=True, padx=22, pady=(8, 16))
+        if self.details_open:  # the log takes the place of the step list, so it always fits
+            self.steps_holder.pack_forget()
+            self.log.pack(fill='both', expand=True, pady=(0, 14))
             self.details_button.config(text='Hide details')
         else:
             self.log.pack_forget()
+            self.steps_holder.pack(fill='x')
             self.details_button.config(text='Show details')
 
     def write_log(self, line, progress=False):
@@ -377,18 +665,21 @@ class Installer:
 
     def set_step(self, n):
         total = len(setup.STEPS)
+        if self.step_widgets:
+            self.current_step = min(n, total)
+            for index, state in enumerate(self.state_labels, start=1):
+                words, color = ('Done', GREEN) if index < n else ('In progress', BLUE) if index == n else ('Waiting', MUTED)
+                if index == 5 and getattr(self.worker, 'flags', {}).get('skip_models') and n > 5:
+                    words, color = 'Later', MUTED
+                state.configure(text=words, fg=color)
+            self.set_progress(n, 0)
         if 1 <= n <= total:
             self.step_line.set(f'Step {n} of {total}: {setup.STEPS[n - 1]}')
         for index, (mark, title) in enumerate(self.step_widgets, start=1):
-            if index < n:
-                mark.config(text='\u2713', foreground=GREEN)
-                title.config(foreground=TEXT, font=(FONT, 11))
-            elif index == n:
-                mark.config(text='\u25B6', foreground=BLUE)
-                title.config(foreground=BLUE, font=(SEMI, 11))
-            else:
-                mark.config(text='\u25CB', foreground=MUTED)
-                title.config(foreground=MUTED, font=(FONT, 11))
+            state = 'done' if index < n else 'current' if index == n else 'waiting'
+            mark.set(state)
+            title.config(foreground=MUTED if state == 'waiting' else TEXT,
+                         font=(SEMI if state == 'current' else FONT, 11))
 
     def poll(self):
         finished = None
@@ -398,6 +689,8 @@ class Installer:
                 if kind == 'say':
                     text = clean(value)
                     if text:
+                        if text.startswith('Setup stopped:'):
+                            self.failure = text[len('Setup stopped:'):].strip()
                         self.status.set(text)
                         self.write_log(text)
                         self.last_was_progress = False
@@ -406,6 +699,8 @@ class Installer:
                     if text:
                         self.status.set(text)
                         self.write_log(text, is_progress(text))
+                elif kind == 'progress':
+                    self.set_progress(*value)
                 elif kind == 'step':
                     self.set_step(value)
                 elif kind == 'ask':
@@ -414,8 +709,10 @@ class Installer:
                     finished = value
         except queue.Empty:
             pass
+        if self.step_widgets:
+            minutes, seconds = divmod(int(time.monotonic() - self.started), 60)
+            self.elapsed_label.configure(text=f'{minutes}:{seconds:02d} elapsed')
         if finished is not None:
-            self.bar.stop()
             self.show_done(finished == 0)
         else:
             self.window.after(150, self.poll)
@@ -434,24 +731,16 @@ class Installer:
 
     # ----------------------------------------------------------------- enroll
     def show_enroll(self, error):
-        self.bar.stop()
-        page = self.new_page('Approve', ('Needs approval', AMBER, '#f9f1e3'))
-        card = self.card(page)
-        self.label(card, 'Approve this computer', 'Heading.TLabel', pady=(20, 0))
-        self.label(card, 'Only staff-approved computers can host. In the Web Admin go to Services > Computers > Add computer '
-                         'and copy the one-time code. It works for 15 minutes.', 'Muted.TLabel', pady=(4, 0))
+        page = self.new_page('Approve', 'Approve this computer', 'Enter the one-time code from your administrator.')
+        self.buttons(('Skip for now', lambda: self.finish_enrollment(None)), ('Enroll', self.submit_enrollment, True))
         if error:
-            self.label(card, error, 'Error.TLabel', pady=(10, 0))
-        form = tk.Frame(card, bg=WHITE)
-        form.pack(fill='x', padx=22, pady=(18, 0))
-        ttk.Label(form, text='Enrollment code', style='CardTitle.TLabel').grid(row=0, column=0, sticky='w')
+            self.text(page, error, fg=RED, bold=True, pady=(0, 10))
         self.code_var = tk.StringVar()
-        ttk.Entry(form, textvariable=self.code_var, width=34).grid(row=1, column=0, sticky='w', pady=(4, 14))
-        ttk.Label(form, text='Name for this computer', style='CardTitle.TLabel').grid(row=2, column=0, sticky='w')
         self.name_var = tk.StringVar(value=platform.node())
-        ttk.Entry(form, textvariable=self.name_var, width=34).grid(row=3, column=0, sticky='w', pady=(4, 0))
-        self.label(card, 'You can also skip this and enroll later in the app (Setup > This computer).', 'Muted.TLabel', pady=(14, 20))
-        self.buttons(page, ('Skip for now', lambda: self.finish_enrollment(None)), ('Enroll', self.submit_enrollment, True))
+        for words, variable in (('Enrollment code', self.code_var), ('Computer name', self.name_var)):
+            self.text(page, words, bold=True)
+            ttk.Entry(page, textvariable=variable, width=44).pack(anchor='w', pady=(6, 14))
+        self.text(page, 'Web Admin > Services > Computers > Add computer. The code works for 15 minutes.', fg=MUTED)
 
     def submit_enrollment(self):
         code, name = self.code_var.get().strip(), self.name_var.get().strip() or platform.node()
@@ -465,38 +754,32 @@ class Installer:
         self.rebuild_progress_after_enroll()
 
     def rebuild_progress_after_enroll(self):
-        page = self.new_page('Installing', ('Finishing\u2026', AMBER, '#f9f1e3'))
-        card = self.card(page, expand=True)
-        self.label(card, 'Finishing', 'Heading.TLabel', pady=(20, 0))
+        page = self.new_page('Installing', 'Finishing')
         self.status = tk.StringVar(value='Finishing...')
         self.step_line = tk.StringVar(value='')
-        self.label(card, textvariable=self.status, style='Muted.TLabel', pady=(6, 0))
-        self.bar = ttk.Progressbar(card, mode='indeterminate', style='Blue.Horizontal.TProgressbar')
-        self.bar.pack(fill='x', padx=22, pady=14)
-        self.bar.start(15)
-        self.log = scrolledtext.ScrolledText(card, height=1)  # keeps write_log safe; never shown
+        ttk.Label(page, textvariable=self.status, style='Muted.TLabel', wraplength=620).pack(anchor='w')
+        self.progress_bar(page)
+        self.bar['value'] = 99
+        self.log = scrolledtext.ScrolledText(page, height=1)  # keeps write_log safe; never shown
         self.last_was_progress = False
-        self.stop_button = kit.Button(card)  # never shown
+        self.stop_button = kit.Button(page)  # never shown
 
     # ------------------------------------------------------------------- done
     def show_done(self, ok):
         if ok:
-            page = self.new_page('Done', ('All set', GREEN, '#e6f2ec'))
-            card = self.card(page, expand=True)
-            tk.Label(card, text='\u2713', bg=WHITE, fg=GREEN, font=(SEMI, 50)).pack(pady=(40, 0))
-            self.label(card, 'All set', 'Heading.TLabel', pady=(6, 0))
-            self.label(card, 'Opening BosesBantay Services... You can also open it any time from the '
-                             '"Boses Bantay Services" shortcut on your desktop.', 'Muted.TLabel', pady=(6, 0))
-            self.buttons(page, ('Close', self.window.destroy), ('Open now', self.open_app, True))
+            page = self.new_page('Done', 'Setup complete', finished=True)
+            self.buttons(('Close', self.window.destroy), ('Open now', self.open_app, True))
+            self.text(page, 'Boses Bantay Services is opening.', size=12)
+            self.text(page, 'You can also open it from the "Boses Bantay Services" shortcut on your desktop. '
+                            'Next, open Models and install the AI models.', fg=MUTED, pady=(6, 0))
             self.window.after(1500, self.open_app)
         else:
-            page = self.new_page('Done', ('Needs attention', RED, '#f5e8e5'))
-            card = self.card(page, expand=True)
-            self.label(card, 'Setup did not finish', 'Heading.TLabel', pady=(20, 0))
-            self.label(card, self.status.get(), 'Error.TLabel', pady=(8, 0))
-            self.label(card, 'Nothing is lost. Run setup again and finished steps are skipped.', 'Muted.TLabel', pady=(8, 20))
-            self.buttons(page, ('Close', self.window.destroy), ('Open log folder', self.open_log_folder),
+            page = self.new_page('Installing', 'Setup did not finish')
+            self.buttons(('Close', self.window.destroy), ('Open log folder', self.open_log_folder),
                          ('Try again', self.show_welcome, True))
+            self.text(page, self.failure or self.status.get(), fg=RED, bold=True)
+            self.text(page, f'Stopped during: {setup.STEPS[self.current_step - 1]}.', pady=(10, 0))
+            self.text(page, 'Nothing is lost. Choose Try again and finished steps are skipped.', fg=MUTED, pady=(4, 0))
 
     def open_app(self):
         if getattr(self, 'opened', False):

@@ -29,14 +29,19 @@ Secrets are never printed. The Ngrok token is NOT needed here: an enrolled
 computer receives it from Supabase Vault when it starts.
 """
 import argparse
+import collections
+import hashlib
+import http.client
 import json
 import os
 import platform
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from base64 import urlsafe_b64decode
@@ -183,13 +188,55 @@ def copy_package(package_dir, root, say=print):
 
 
 # ------------------------------------------------------------------- runner
+PACKAGE_COUNT = {'rag-bot': 61, 'whisper-server': 42, 'whisper-server-cpu': 39}  # measured; only drives the progress bar
+UNITS = {'KB': 1, 'MB': 1024, 'GB': 1024 ** 2}
+
+
+def winget_fraction(line):
+    """How far one tool install is, from a line winget printed (None when the line says nothing)."""
+    size = re.search(r'([\d.]+)\s*([KMG]B)\s*/\s*([\d.]+)\s*([KMG]B)', line)
+    if size:
+        done = float(size[1]) * UNITS[size[2]]
+        total = float(size[3]) * UNITS[size[4]]
+        return 0.8 * min(done / total, 1) if total else None
+    percent = re.search(r'(\d{1,3})\s*%', line)
+    if percent:
+        return 0.8 * min(int(percent[1]) / 100, 1)
+    if 'Starting package install' in line:
+        return 0.85
+    return 1.0 if 'Successfully installed' in line else None
+
+
+def explain(lines):
+    """What to do about a failure, worked out from what the failing program printed."""
+    text = '\n'.join(lines).lower()
+    for words, advice in (
+            (('no space left', 'not enough space', 'errno 28', '0x80070070'),
+             'The disk is full. Free some space, then try again.'),
+            (('access is denied', 'winerror 5', 'winerror 32', 'permission denied', 'being used by another process'),
+             'A file is in use or blocked. Close Boses Bantay Services (or restart the computer), then try again.'),
+            (('getaddrinfo', 'timed out', 'connectionerror', 'connection broken', 'connection reset', 'failed to establish',
+              'max retries', 'temporary failure', '0x80072ee', 'could not resolve', 'network'),
+             'The internet connection failed. Check it, then try again.'),
+            (('certificate_verify_failed', 'ssl'),
+             'A secure connection failed. Check the date and time, and any proxy or antivirus, then try again.'),
+            (('0x800704c7', 'cancelled by the user', 'canceled by the user'),
+             'Windows permission was declined. Try again and select Yes.'),
+    ):
+        if any(word in text for word in words):
+            return advice
+    return 'Open the log folder for details, then try again.'
+
+
 class Runner:
     """Runs commands. With detail= set (the window), output is streamed line by line to it
     instead of going to a console, and cancel (a threading.Event) stops the current command."""
 
-    def __init__(self, dry_run=False, log_path=None, say=print, detail=None, cancel=None):
+    def __init__(self, dry_run=False, log_path=None, say=print, detail=None, cancel=None, progress=None):
         self.dry_run, self.say, self.log_path = dry_run, say, log_path
         self.detail, self.cancel, self.process = detail, cancel, None
+        self.progress = progress or (lambda fraction: None)  # 0..1 within the current step
+        self.recent = collections.deque(maxlen=40)  # the last lines, to explain a failure
 
     def log(self, text):
         if self.log_path:
@@ -203,7 +250,15 @@ class Runner:
         if self.cancel is not None and self.cancel.is_set():
             raise SetupError('Setup was cancelled.')
 
-    def run(self, command, check=True, capture=False, timeout=None, env=None):
+    def pause(self, seconds):
+        if self.cancel is not None:
+            self.cancel.wait(seconds)
+        else:
+            time.sleep(seconds)
+        self.check_cancelled()
+
+    def run(self, command, check=True, capture=False, timeout=None, env=None, attempts=1, watch=None):
+        """attempts > 1 retries a failed command; watch(line) sees each output line."""
         self.check_cancelled()
         shown = ' '.join(str(part) for part in command)
         self.log('$ ' + shown)
@@ -211,30 +266,38 @@ class Runner:
             self.say('   [dry run] ' + shown)
             return subprocess.CompletedProcess(command, 0, '', '')
         args = [str(part) for part in command]
-        if self.detail is not None and not capture:
-            result = self._stream(args, env)
-        else:
-            result = subprocess.run(args, capture_output=capture, text=True, timeout=timeout, env=env,
-                                    creationflags=NOWIN if self.detail is not None else 0)
-            if capture:
-                self.log((result.stdout or '') + (result.stderr or ''))
+        for attempt in range(1, attempts + 1):
+            self.recent.clear()
+            if self.detail is not None and not capture:
+                result = self._stream(args, env, watch)
+            else:
+                result = subprocess.run(args, capture_output=capture, text=True, timeout=timeout, env=env,
+                                        creationflags=NOWIN if self.detail is not None else 0)
+                if capture:
+                    self.log((result.stdout or '') + (result.stderr or ''))
+            if result.returncode == 0 or attempt == attempts:
+                break
+            self.say(f'   that did not work; trying again ({attempt + 1} of {attempts})...')
+            self.pause(5 * attempt)
         if check and result.returncode != 0:
-            raise SetupError(f'A step failed (exit {result.returncode}): {Path(str(command[0])).name} {" ".join(str(p) for p in command[1:3])}')
+            raise SetupError(f'{Path(str(command[0])).stem} failed (code {result.returncode}). {explain(self.recent)}')
         return result
 
-    def _stream(self, args, env):
+    def _stream(self, args, env, watch=None):
         process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                    text=True, encoding='utf-8', errors='replace', env=env, creationflags=NOWIN)
         self.process = process
+        if self.cancel is not None:  # a quiet program must still be cancellable
+            threading.Thread(target=self._stop_when_cancelled, args=(process,), daemon=True).start()
         try:
             for line in process.stdout:
                 line = line.rstrip()
                 if line:
                     self.log(line)
+                    self.recent.append(line)
                     self.detail(line)
-                if self.cancel is not None and self.cancel.is_set():
-                    process.terminate()
-                    break
+                    if watch:
+                        watch(line)
             process.wait()
         finally:
             process.stdout.close()
@@ -242,9 +305,21 @@ class Runner:
         self.check_cancelled()
         return subprocess.CompletedProcess(args, process.returncode, '', '')
 
+    def _stop_when_cancelled(self, process):
+        while process.poll() is None:
+            if self.cancel.wait(0.2):
+                if os.name == 'nt':  # the whole tree: winget and pip start helpers of their own
+                    subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True,
+                                   creationflags=NOWIN)
+                if process.poll() is None:
+                    process.kill()
+                return
+
 
 def find_tool(name):
     """A tool on PATH or in the usual per-user install folders (PATH is stale right after winget)."""
+    if name == 'ngrok' and os.path.lexists(ngrok_store()):  # an app alias, which is_file() can miss
+        return str(ngrok_store())
     found = shutil.which(name)
     if found:
         return found
@@ -291,44 +366,182 @@ def ollama_up(url='http://127.0.0.1:11434', timeout=3):
         return False
 
 
+# ------------------------------------------------------------------- ngrok
+# The ordinary winget package lags behind, and Windows Security can flag a downloaded ngrok.exe.
+# The Microsoft Store version is what ngrok recommends on Windows, and it updates itself.
+NGROK_NEEDED = (3, 20)  # the shared address needs --url and --pooling-enabled
+NGROK_STORE_ID = '9MVS1J51GMK6'
+
+
+def ngrok_store():
+    """The command the Microsoft Store version adds."""
+    return Path(os.environ.get('LOCALAPPDATA', '')) / 'Microsoft/WindowsApps/ngrok.exe'
+
+
+def ngrok_version(exe):
+    try:
+        said = subprocess.run([str(exe), 'version'], capture_output=True, text=True, timeout=30,
+                              creationflags=NOWIN).stdout or ''
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(r'(\d+)\.(\d+)\.(\d+)', said)
+    return tuple(int(part) for part in found.groups()) if found else None
+
+
+def ngrok_ready():
+    """An agent new enough for the shared address is already here."""
+    exe = find_tool('ngrok')
+    return bool(exe) and (ngrok_version(exe) or (0,)) >= NGROK_NEEDED
+
+
+def install_ngrok(runner):
+    """Install the Microsoft Store version, after removing the old winget one that hides it."""
+    # winget treats the old package as "already installed" and then never fetches the Store one
+    runner.run(['winget', 'uninstall', '-e', '--id', 'Ngrok.Ngrok', '--silent', '--disable-interactivity'], check=False)
+    for attempt in (1, 2, 3):
+        runner.say('   installing Ngrok from the Microsoft Store...' if attempt == 1 else
+                   f'   trying Ngrok again ({attempt} of 3)...')
+        runner.run(['winget', 'install', '--id', NGROK_STORE_ID, '-s', 'msstore', '--silent', '--disable-interactivity',
+                    '--accept-package-agreements', '--accept-source-agreements'], check=False)
+        if runner.dry_run or ngrok_ready():
+            return
+        if attempt < 3:
+            runner.pause(5 * attempt)
+    raise SetupError('Ngrok could not be installed from the Microsoft Store. Open the Microsoft Store, '
+                     'search for ngrok, install it, then run setup again.')
+
+
+# ---------------------------------------------------------------- safety checks
+def venv_folders(root):
+    return ((rag_bot_dir(root), '.venv'), (Path(root) / 'whisper-server', 'venv'))
+
+
+def lock_setup(root):
+    """Only one setup may work on a folder at a time. Returns the open lock file."""
+    handle = open(Path(root) / '.private' / 'setup.lock', 'a')
+    if os.name == 'nt':
+        import msvcrt
+        try:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            handle.close()
+            raise SetupError('Setup is already running on this computer. Close the other window first.') from None
+    return handle
+
+
+def internet_up(url='https://pypi.org/simple/pip/', attempts=3):
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(url, timeout=15) as response:
+                return response.status == 200
+        except Exception:
+            if attempt < attempts - 1:
+                time.sleep(3)
+    return False
+
+
+def preflight(root, skip_tools=False):
+    """Fail now, with a clear reason, rather than half way through."""
+    try:
+        probe = Path(root) / '.private' / 'write-test'
+        probe.write_text('ok', encoding='utf-8')
+        probe.unlink()
+    except OSError:
+        raise SetupError(f'Setup cannot write to {root}. Choose another install folder.') from None
+    fresh = not all((folder / name / 'Scripts' / 'python.exe').is_file() for folder, name in venv_folders(root))
+    missing = not skip_tools and not (find_tool('ollama') and find_tool('ffmpeg') and ngrok_ready())
+    if (fresh or missing) and free_gb(root) < 2:
+        raise SetupError('The install drive has less than 2 GB free. Free some space, then try again.')
+    if (fresh or missing) and not internet_up():
+        raise SetupError('No internet connection. Connect to the internet, then try again.')
+
+
 # -------------------------------------------------------------------- steps
 def install_tools(runner):
     if not shutil.which('winget') and not runner.dry_run:
-        raise SetupError('Windows Package Manager (winget) was not found. Install "App Installer" from the Microsoft Store, then run setup again.')
-    for label, winget_id, tool in WINGET_TOOLS:
-        present = ngrok_installed() if tool == 'ngrok' else bool(find_tool(tool))
-        if present:
+        missing = [label for label, _, tool in WINGET_TOOLS if tool != 'ngrok' and not find_tool(tool)]
+        if missing:
+            raise SetupError('Windows Package Manager (winget) was not found. Install "App Installer" from the Microsoft Store, then run setup again.')
+    present = lambda tool: ngrok_ready() if tool == 'ngrok' else bool(find_tool(tool))
+    for index, (label, winget_id, tool) in enumerate(WINGET_TOOLS):
+        runner.progress(index / len(WINGET_TOOLS))
+        if present(tool):
             runner.say(f'   {label}: already installed')
             continue
-        runner.say(f'   installing {label}...')
-        runner.run(['winget', 'install', '-e', '--id', winget_id, '--silent',
-                    '--accept-package-agreements', '--accept-source-agreements'], check=False)
-        if not runner.dry_run and not (ngrok_installed() if tool == 'ngrok' else find_tool(tool)):
-            raise SetupError(f'{label} could not be installed automatically. Install it from its website, then run setup again.')
+        if tool == 'ngrok':  # missing or outdated
+            try:
+                install_ngrok(runner)
+            except SetupError as error:  # only the shared address needs it, so finish the rest
+                runner.check_cancelled()
+                runner.say(f'   WARNING: {error}')
+            continue
+
+        def watch(line, index=index):
+            fraction = winget_fraction(line)
+            if fraction is not None:
+                runner.progress((index + fraction) / len(WINGET_TOOLS))
+
+        for attempt in (1, 2, 3):
+            runner.say(f'   installing {label}...' if attempt == 1 else f'   trying {label} again ({attempt} of 3)...')
+            runner.run(['winget', 'install', '-e', '--id', winget_id, '--silent', '--disable-interactivity',
+                        '--accept-package-agreements', '--accept-source-agreements'], check=False, watch=watch)
+            if runner.dry_run or present(tool):
+                break
+            if attempt == 3:
+                raise SetupError(f'{label} could not be installed. {explain(runner.recent)}')
+            runner.pause(5 * attempt)
+    runner.progress(1)
+
+
+def venv_works(python):
+    """False for a half-made environment (for example, setup was closed while creating it)."""
+    if not python.is_file():
+        return False
+    try:
+        return subprocess.run([str(python), '-m', 'pip', '--version'], capture_output=True, timeout=60,
+                              creationflags=NOWIN).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def make_environments(runner, root, gpu):
-    app = Path(root) / 'boses-bantay-mobile' / 'services' / 'chatbot' / 'rag-bot'
-    whisper = Path(root) / 'whisper-server'
-    for folder, venv_name in ((app, '.venv'), (whisper, 'venv')):
+    first_share = 0.2 if gpu else 0.5  # the GPU speech libraries are by far the larger download
+    for (folder, venv_name), start, share in zip(venv_folders(root), (0, first_share), (first_share, 1 - first_share)):
         python = folder / venv_name / 'Scripts' / 'python.exe'
-        if not python.is_file():
+        if not venv_works(python):
             runner.say(f'   creating the {folder.name} Python environment...')
-            runner.run([sys.executable, '-m', 'venv', folder / venv_name])
+            runner.run([sys.executable, '-m', 'venv', '--clear', folder / venv_name])
         requirements = folder / 'requirements.txt'
-        if not gpu and folder is whisper and requirements.is_file() and not runner.dry_run:
+        count = PACKAGE_COUNT.get(folder.name, 50)
+        if not gpu and folder.name == 'whisper-server' and requirements.is_file():
             # CPU-only computers do not need the large NVIDIA GPU libraries.
             lines = [line for line in requirements.read_text(encoding='utf-8').splitlines()
                      if not line.strip().lower().startswith('nvidia-')]
             requirements = folder / 'requirements-cpu.txt'
             requirements.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            count = PACKAGE_COUNT['whisper-server-cpu']
+        seen = [0]
+
+        def watch(line, start=start, share=share, count=count):
+            if line.startswith(('Collecting ', 'Requirement already satisfied')):
+                seen[0] += 1
+                runner.progress(start + share * 0.85 * min(seen[0] / count, 1))
+            elif line.startswith('Installing collected packages'):
+                runner.progress(start + share * 0.9)
+
+        runner.progress(start)
         runner.say(f'   installing {folder.name} requirements (a few minutes)...')
-        runner.run([python, '-m', 'pip', 'install', '--disable-pip-version-check', '-q', '-r', requirements])
+        # faster-whisper passes an option that PyAV 17 and later no longer accept, so every transcription failed
+        extra = ['av>=11,<17'] if folder.name == 'whisper-server' else []
+        runner.run([python, '-m', 'pip', 'install', '--disable-pip-version-check', '--retries', '5', '--timeout', '60',
+                    '-r', requirements, *extra], attempts=3, watch=watch)
+    runner.progress(1)
 
 
 def write_settings(runner, root, public, gpu, chat_model=None, speech_model=None):
     env_path = Path(root) / '.env'
-    existing = env_path.read_text(encoding='utf-8') if env_path.is_file() else ''
+    existing = env_path.read_text(encoding='utf-8-sig') if env_path.is_file() else ''
     merged = merge_env_text(existing, build_settings(public, root, gpu, chat_model=chat_model, speech_model=speech_model))
     if chat_model:  # picked in the setup window, so it replaces an earlier choice
         for name in ('BB_CHAT_MODEL', 'VOICE_LLM_MODEL'):
@@ -457,6 +670,150 @@ def ollama_env(root):
     return env
 
 
+# ------------------------------------------------------------- speech model
+# The speech library cannot continue a half-finished file, so setup downloads it itself:
+# several connections at once, each continuing from what is already on disk.
+HF = 'https://huggingface.co'
+SPEECH_FILES = ('config.json', 'preprocessor_config.json', 'model.bin', 'tokenizer.json', 'vocabulary.')
+CONNECTIONS, SPLIT_ABOVE, TRIES = 4, 64 * 1024 ** 2, 6
+
+
+def speech_files(size):
+    """(repository, commit, [(name, bytes, sha256 or None)]) for one speech model."""
+    repo = f'Systran/faster-whisper-{size}'
+    with urllib.request.urlopen(f'{HF}/api/models/{repo}?blobs=true', timeout=60) as response:
+        data = json.load(response)
+    files = [(item['rfilename'], item['size'], (item.get('lfs') or {}).get('sha256'))
+             for item in data['siblings'] if item['rfilename'].startswith(SPEECH_FILES)]
+    if not any(name == 'model.bin' for name, _, _ in files):
+        raise ValueError('the speech model listing has no model.bin')
+    return repo, data['sha'], files
+
+
+def on_disk(path):
+    try:
+        return os.stat(path).st_size
+    except OSError:
+        return 0
+
+
+def fetch_range(url, part, first, last, stop):
+    """Fill part with bytes first..last, continuing and retrying; gives up only when nothing arrives."""
+    want, failures = last - first + 1, 0
+    while not stop.is_set():
+        have = on_disk(part)
+        if have > want:  # left over from being joined together
+            os.truncate(part, want)
+            have = want
+        if have == want:
+            return
+        try:
+            request = urllib.request.Request(url, headers={'Range': f'bytes={first + have}-{last}'})
+            with urllib.request.urlopen(request, timeout=60) as response, open(part, 'ab') as out:
+                if response.status != 206:
+                    raise OSError('network: the server did not continue the download')
+                while not stop.is_set():
+                    chunk = response.read(1 << 16)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+        except (OSError, http.client.HTTPException) as error:
+            if getattr(error, 'errno', None) == 28:
+                raise
+        if on_disk(part) > have:
+            failures = 0
+        else:
+            failures += 1
+            if failures >= TRIES:
+                raise OSError('network: the download stopped receiving data')
+            stop.wait(min(30, 3 * failures))
+
+
+def fetch_file(runner, url, target, size, sha256, arrived):
+    """Download one file in pieces that survive a closed setup; arrived(bytes) reports progress."""
+    if on_disk(target) == size:
+        arrived(size)
+        return
+    count = CONNECTIONS if size > SPLIT_ABOVE else 1
+    step = -(-size // count)
+    ranges = [(i * step, min(size, (i + 1) * step) - 1) for i in range(count)]
+    parts = [target.with_name(f'{target.name}.part{i}') for i in range(count)]
+    stop, errors = threading.Event(), []
+
+    def work(part, first, last):
+        try:
+            fetch_range(url, part, first, last, stop)
+        except Exception as error:
+            errors.append(error)
+            stop.set()
+
+    threads = [threading.Thread(target=work, args=(part, *bounds), daemon=True) for part, bounds in zip(parts, ranges)]
+    for thread in threads:
+        thread.start()
+    try:
+        while any(thread.is_alive() for thread in threads):
+            runner.check_cancelled()
+            arrived(sum(on_disk(part) for part in parts))
+            next(t for t in threads if t.is_alive()).join(0.5) if any(t.is_alive() for t in threads) else None
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join(70)
+    if errors:
+        raise errors[0]
+    with open(parts[0], 'r+b') as whole:
+        whole.truncate(ranges[0][1] + 1)
+        whole.seek(0, 2)
+        for part in parts[1:]:
+            with open(part, 'rb') as piece:
+                shutil.copyfileobj(piece, whole, 1 << 20)
+            part.unlink()
+    digest = hashlib.sha256()
+    if sha256:
+        with open(parts[0], 'rb') as whole:
+            for chunk in iter(lambda: whole.read(1 << 20), b''):
+                digest.update(chunk)
+    if on_disk(parts[0]) != size or (sha256 and digest.hexdigest() != sha256):
+        parts[0].unlink()
+        raise OSError('network: the downloaded file was damaged and has been removed')
+    parts[0].replace(target)
+    arrived(size)
+
+
+def download_speech_model(runner, hf_home, size, progress=lambda fraction: None):
+    folder = Path(hf_home) / 'hub' / whisper_repo_name(size)
+    try:
+        repo, commit, files = speech_files(size)
+        snapshot = folder / 'snapshots' / commit
+        snapshot.mkdir(parents=True, exist_ok=True)
+        total = sum(length for _, length, _ in files)
+        before, began, first, said = 0, time.monotonic(), None, [0.0]
+
+        def arrived(bytes_of_file):
+            nonlocal first
+            done, now = before + bytes_of_file, time.monotonic()
+            first = done if first is None else first
+            progress(done / total)
+            if now - said[0] < (1 if runner.detail else 15) and done < total:
+                return
+            said[0] = now
+            text = f'speech model: {done / 1e9:.2f} of {total / 1e9:.2f} GB'
+            if now - began > 3 and done > first:
+                speed = (done - first) / (now - began)
+                text += f'  |  {speed / 1e6:.1f} MB/s  |  about {int((total - done) / speed / 60) + 1} min left'
+            (runner.detail or runner.say)('   ' + text)
+
+        for name, length, sha256 in files:
+            fetch_file(runner, f'{HF}/{repo}/resolve/{commit}/{name}', snapshot / name, length, sha256, arrived)
+            before += length
+        (folder / 'refs').mkdir(parents=True, exist_ok=True)
+        (folder / 'refs' / 'main').write_text(commit, encoding='ascii')
+    except (OSError, ValueError, KeyError) as error:
+        runner.log(repr(error))
+        raise SetupError(f'The speech model did not finish downloading. {explain([str(error)])} '
+                         'Running setup again continues where it stopped.') from None
+
+
 def ensure_models(runner, root, gpu):
     """Make sure every model is in this install's own folders: keep, copy from this computer, or download."""
     dirs, say = model_dirs(root), runner.say
@@ -476,10 +833,10 @@ def ensure_models(runner, root, gpu):
                 break
         if not copied:
             say(f'   speech model "{size}": downloading (large, please wait)...')
-            python = Path(root) / 'whisper-server' / 'venv' / 'Scripts' / 'python.exe'
-            code = ('from faster_whisper.utils import download_model; '
-                    f'download_model("{size}", cache_dir=r"{dirs["hf"] / "hub"}")')
-            runner.run([python, '-c', code])
+            if runner.dry_run:
+                say('   [dry run] would download the speech model')
+            else:
+                download_speech_model(runner, dirs['hf'], size, lambda fraction: runner.progress(0.5 * fraction))
 
     # Ollama models
     say('   Resident chatbot')
@@ -508,9 +865,14 @@ def ensure_models(runner, root, gpu):
                     time.sleep(1)
                 else:
                     raise SetupError('Ollama did not start. Run setup again; if it keeps failing, restart the computer first.')
-        for name in names:
+        for index, name in enumerate(names):
+            def watch(line, index=index):
+                percent = re.search(r'(\d{1,3})%', line)
+                if percent:
+                    runner.progress(0.5 + 0.5 * (index + min(int(percent[1]), 100) / 100) / len(names))
+
             # Finishes instantly when the model is complete; downloads only what is missing.
-            runner.run([ollama, 'pull', name], env=env)
+            runner.run([ollama, 'pull', name], env=env, attempts=4, watch=watch)
     finally:
         if server is not None:
             server.terminate()
@@ -586,7 +948,19 @@ def app_python(root):
     return scripts / 'pythonw.exe' if (scripts / 'pythonw.exe').is_file() else scripts / 'python.exe'
 
 
+def quit_running_app():
+    """An app left in the background still runs the old files, so ask it to leave."""
+    try:
+        with socket.create_connection(('127.0.0.1', 8505), timeout=2) as link:
+            link.sendall(b'quit')
+            link.recv(16)
+        time.sleep(1)
+    except OSError:
+        pass
+
+
 def launch_services_app(root):
+    quit_running_app()
     """Opens the Boses Bantay Services App (its own window) without tying it to this process."""
     folder = rag_bot_dir(root)
     subprocess.Popen([str(app_python(root)), str(folder / 'open_controls.py')], cwd=str(folder),
@@ -606,19 +980,27 @@ def default_root():
 
 
 def run_setup(root, package=HERE, skip_models=False, skip_tools=False, skip_enroll=False, dry_run=False,
-              say=print, detail=None, cancel=None, step=None, enrollment=None, chat_model=None, speech_model=None):
+              say=print, detail=None, cancel=None, step=None, enrollment=None, chat_model=None, speech_model=None,
+              progress=None):
     """The whole setup. Used by the command line and by the window (setup_gui.py).
 
     step(n)        called as each of the 6 steps begins (n = 1..6), and with 7 when finished
+    progress(n, f) how far step n is, f from 0 to 1
     enrollment(error) returns (code, name) to enroll now, or None to skip; called again with the
                    error text if enrolling failed
     Returns 0 on success, 1 on failure (the reason has been said)."""
     root = Path(root)
     log = root / '.private' / 'setup.log'
-    if not dry_run:
-        log.parent.mkdir(parents=True, exist_ok=True)
-    runner = Runner(dry_run, log if not dry_run else None, say=say, detail=detail, cancel=cancel)
-    mark = step or (lambda n: None)
+    current, lock = [1], None
+    report = progress or (lambda n, fraction: None)
+    runner = Runner(dry_run, log if not dry_run else None, say=say, detail=detail, cancel=cancel,
+                    progress=lambda fraction: report(current[0], fraction))
+
+    def mark(n):
+        current[0] = n
+        if step:
+            step(n)
+
     try:
         if os.name != 'nt' and not dry_run:
             raise SetupError('This setup is for Windows computers.')
@@ -627,11 +1009,19 @@ def run_setup(root, package=HERE, skip_models=False, skip_tools=False, skip_enro
         if not dry_run and len(str(root)) > MAX_ROOT:  # some Python packages nest very deeply
             raise SetupError('The install folder path is too long for Windows. Choose a shorter one, such as C:\\BosesBantay.')
         public = read_public_config(package)
+        if not dry_run:
+            try:
+                log.parent.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                raise SetupError(f'Setup cannot write to {root}. Choose another install folder.') from None
+            lock = lock_setup(root)
         say('\nBoses Bantay host setup')
         say(f'Install folder: {root}\n')
         mark(1)
         gpu = has_nvidia_gpu(runner)
         say(f'1/6 Checking this computer ... {"NVIDIA graphics card found (best speech quality)" if gpu else "no NVIDIA graphics card (a lighter speech model will be used)"}')
+        if not dry_run:
+            preflight(root, skip_tools)
         runner.check_cancelled()
         mark(2)
         say('2/6 Installing tools')
@@ -684,6 +1074,13 @@ def run_setup(root, package=HERE, skip_models=False, skip_tools=False, skip_enro
     except KeyboardInterrupt:
         say('\nSetup cancelled. Run it again to continue.')
         return 1
+    except (OSError, subprocess.SubprocessError) as error:
+        runner.log(repr(error))
+        say(f'\nSetup stopped: {explain([str(error)])}')
+        return 1
+    finally:
+        if lock:
+            lock.close()
 
 
 def ask_enrollment_in_console(error=None):

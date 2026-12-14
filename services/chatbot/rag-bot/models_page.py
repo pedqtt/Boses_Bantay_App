@@ -1,16 +1,14 @@
 """The "Models" page: one tab per feature, with install, use and delete on each model."""
-import os
 import shutil
-import subprocess
 import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 import model_manager as models
+import model_worker as worker
 import ui_kit as kit
 from shared_config import shared_env_path
-from start_all import voice_settings
 
 TABS = {'chatbot': 'Chatbot', 'voice': 'Voice reports', 'assistant': 'Report assistant'}
 COLUMN_WIDTHS = (0, 108, 130, 124)  # model, size, status, actions
@@ -32,9 +30,13 @@ class ModelsPage:
         self.expanded = False
         self.free = 0
         self.busy_key, self.busy_word, self.busy_text, self.row_pill = None, '', '', None
+        self.busy_name, self.queued = '', set()  # queued: every model in the running download
         self.add_button, self.drawn = None, None
+        self.result, self.result_job = None, None  # (words, colour, retry) after a task
+        self.downloading, self.follow_job = False, None  # a download runs in its own process
         self.custom.trace_add('write', lambda *_: self._check_custom())
         self._build(parent)
+        self.window.after(300, self.resume)
 
     # ------------------------------------------------------------------ layout
     def _build(self, parent):
@@ -47,9 +49,11 @@ class ModelsPage:
         _, body = kit.panel(self.progress_card)
         line = tk.Frame(body, bg=kit.WHITE)
         line.pack(fill='x', padx=kit.PAD, pady=(12, 8))
-        self.progress_label = tk.Label(line, text='', bg=kit.WHITE, fg=kit.TEXT, font=(kit.FONT, 12))
+        kit.Button(line, 'Cancel', self.stop_current, 'quiet', height=26).pack(side='right')
+        self.progress_label = tk.Label(line, text='', bg=kit.WHITE, fg=kit.TEXT, font=(kit.SEMI, 12))
         self.progress_label.pack(side='left')
-        kit.Button(line, 'Cancel', self.cancel.set, 'quiet', height=26).pack(side='right')
+        self.progress_detail = tk.Label(line, text='', bg=kit.WHITE, fg=kit.MUTED, font=(kit.FONT, 11))
+        self.progress_detail.pack(side='left', padx=12)
         self.progress = ttk.Progressbar(body, style='Blue.Horizontal.TProgressbar', maximum=1.0)
         self.progress.pack(fill='x', padx=kit.PAD, pady=(0, 14))
 
@@ -82,6 +86,8 @@ class ModelsPage:
 
     def _notice(self):
         """One line, shown only when something needs doing."""
+        if self.downloading:  # the progress card says it; nothing to press meanwhile
+            return
         missing = self._missing()
         if missing:
             text = f'Required: {", ".join(name for _, name, _ in missing)} ({sum(g for *_, g in missing):.1f} GB)'
@@ -124,7 +130,8 @@ class ModelsPage:
         """One model. unknown = Ollama is stopped, so whether it is installed cannot be told.
         delete=None means the model is in use and cannot be removed."""
         busy = self.job is not None and key == self.busy_key
-        if not installed and not used and not busy:  # other choices stay folded away until asked for
+        queued = self.downloading and not busy and key in self.queued
+        if not installed and not used and not busy and not queued:  # other choices stay folded away until asked for
             table.hidden += 1
             if not self.expanded:
                 return
@@ -141,6 +148,8 @@ class ModelsPage:
                  ('Installed', kit.MUTED) if installed else ('Missing', kit.AMBER) if used else ('Not installed', kit.FAINT)
         if busy:
             status = (self.busy_text or self.busy_word, kit.BLUE)
+        elif queued:
+            status = ('Queued', kit.BLUE)
         pill = kit.pill(table, *status)
         pill.grid(row=row, column=2)
         actions = tk.Frame(table, bg=kit.WHITE)
@@ -148,9 +157,9 @@ class ModelsPage:
         if busy:  # progress and Cancel stay on the model being worked on
             self.row_pill = pill
             if self.busy_word == 'Installing':
-                kit.Button(actions, 'Cancel', self.cancel.set).pack()
+                kit.Button(actions, 'Cancel', self.stop_current).pack()
             return
-        if unknown:
+        if unknown or queued:  # already on its way: nothing to press
             return
         choices = [('Use', use, False) if installed and not used else None,
                    ('Delete', delete, True) if installed and delete else None,
@@ -183,6 +192,7 @@ class ModelsPage:
         self.view = tk.Frame(self.tables, bg=kit.BG)  # built unseen, then swapped in: no flicker
         self.row_pill = None
         active, installed = self.active, self.installed or []
+        self._result_line()
         self._notice()
         self.sections = []
         getattr(self, '_draw_' + self.feature)(active, installed)
@@ -195,11 +205,30 @@ class ModelsPage:
         for child in old:
             child.destroy()
         self.view.pack(fill='x')
-        if self.job:  # the top card is only for work that has no row on screen
-            if self.row_pill:
-                self.progress_card.pack_forget()
-            else:
-                self.progress_card.pack(fill='x', padx=(0, 6), before=self.tables)
+        if self.job:  # amount, speed and time left stay at the top
+            self.progress_card.pack(fill='x', padx=(0, 6), before=self.tables)
+
+    def _result_line(self):
+        """What happened to the last task, with a way to try it again."""
+        if not self.result or self.job:
+            return
+        words, colour, retry = self.result
+        _, body = kit.panel(self.view)
+        line = tk.Frame(body, bg=kit.WHITE)
+        line.pack(fill='x', padx=kit.PAD, pady=8)
+        if retry:
+            kit.Button(line, 'Dismiss', self.clear_result, 'link').pack(side='right')
+            kit.Button(line, 'Try again', retry, height=28).pack(side='right', padx=8)
+        tk.Label(line, text=words, bg=kit.WHITE, fg=colour, font=(kit.SEMI, 11), anchor='w', justify='left',
+                 wraplength=520).pack(side='left', fill='x')
+
+    def clear_result(self):
+        self.result = None
+        if self.result_job:
+            self.window.after_cancel(self.result_job)
+            self.result_job = None
+        if self.active and not self.job:
+            self._draw()
 
     def _draw_chatbot(self, active, installed):
         table = self._section('Search model', 'Required', 'search', 'Finds passages in documents')
@@ -307,14 +336,110 @@ class ModelsPage:
             self.start_ollama()
 
     # ----------------------------------------------------------------- actions
-    def _run(self, label, task, done=None, key=None, word=''):
-        """One model task at a time, on a background thread. It reports on the model's row."""
+    # --------------------------------------------------------------- downloads
+    def stop_current(self):
+        if self.downloading:
+            worker.request_cancel(self.controller.private)
+            self.progress_detail.configure(text='Stopping...')
+        else:
+            self.cancel.set()
+
+    def _download(self, items):
+        """Start a download that carries on even if the app is closed. Never a second one."""
         if self.job:
             return
-        self.job = label
+        if not worker.start_job(self.controller.private, items):
+            self.result = ('A download is already running.', kit.AMBER, None)
+        self._follow()
+
+    def resume(self):
+        """On opening the app: show a download still running, or pick up one that was cut off."""
+        state = worker.status(self.controller.private)
+        if state.get('state') == 'interrupted':
+            state['state'] = 'error'
+            items = state.get('items', [])[state.get('index', 0):]
+            worker.write_state(self.controller.private, state)
+            worker.start_job(self.controller.private, items)
+            self._follow()
+        elif state.get('state'):
+            self._follow()
+
+    def on_download(self, words):
+        """Replaced by the app, to show the download on the Home page as well."""
+
+    def current_download(self):
+        """'Downloading qwen3:4b 48%' for other pages, or ''."""
+        if not self.downloading:
+            return ''
+        return f'Downloading {self.busy_name} {self.busy_text.split()[-1] if self.busy_text else ""}'.strip()
+
+    def _follow(self):
+        """Show the worker's progress until it ends."""
+        if self.follow_job:
+            self.window.after_cancel(self.follow_job)
+            self.follow_job = None
+        state = worker.status(self.controller.private)
+        if not state.get('state'):
+            if self.downloading:  # caught the file while it was being rewritten; look again
+                self.follow_job = self.window.after(500, self._follow)
+            return
+        items = state.get('items') or [['language', '']]
+        kind, name = items[min(state.get('index', 0), len(items) - 1)]
+        self.queued = ({('speech:' if each == 'speech' else '') + model for each, model in items}
+                       if state['state'] == 'running' else set())
+        if state['state'] == 'running':
+            title = f'Installing {name}' + (f'  ({state.get("index", 0) + 1} of {len(items)})' if len(items) > 1 else '')
+            key = ('speech:' if kind == 'speech' else '') + name
+            changed = not self.downloading or key != self.busy_key
+            self.downloading, self.job, self.busy_name = True, title, name
+            self.busy_key, self.busy_word = key, 'Installing'
+            fraction = state.get('fraction')
+            self.busy_text = '' if fraction is None else f'Installing {fraction:.0%}'
+            self.progress_label.configure(text=title)
+            detail = state.get('detail', '')
+            self.progress_detail.configure(text=detail if fraction is None else f'{fraction:.0%}  \u00b7  {detail}')
+            if fraction is None:
+                if str(self.progress.cget('mode')) != 'indeterminate':
+                    self.progress.configure(mode='indeterminate')
+                self.progress.start(12)
+            else:
+                self.progress.stop()
+                self.progress.configure(mode='determinate', value=fraction)
+            self.progress_card.pack(fill='x', padx=(0, 6), before=self.tables)
+            if changed and self.active:
+                self._draw()
+            elif self.row_pill and self.row_pill.winfo_exists() and self.busy_text:
+                self.row_pill.configure(text=self.busy_text)
+            self.on_download(f'Downloading {name}' + ('' if fraction is None else f'  \u00b7  {fraction:.0%}'))
+            self.follow_job = self.window.after(500, self._follow)
+            return
+        self.downloading, self.job, self.busy_key = False, None, None
+        self.progress.stop()
+        self.progress_card.pack_forget()
+        names = ', '.join(item for _, item in items)
+        if state['state'] == 'done':
+            self.result = ('\u2713  Installed ' + names, kit.GREEN, None)
+            self.result_job = self.window.after(8000, self.clear_result)
+        else:
+            self.result = (state.get('message') or 'The download stopped.',
+                           kit.AMBER if state['state'] == 'cancelled' else kit.RED, lambda: self._download(items))
+        worker.dismiss(self.controller.private)
+        if self.active:
+            self._draw()
+        self.refresh()
+
+    def _run(self, label, task, done=None, key=None, word=''):
+        """One model task at a time, on a background thread, with progress and a result line."""
+        if self.job:
+            return
+        if self.result_job:
+            self.window.after_cancel(self.result_job)
+            self.result_job = None
+        self.result, self.job = None, label
         self.busy_key, self.busy_word, self.busy_text = key, word, ''
         self.cancel.clear()
         self.progress_label.configure(text=label)
+        self.progress_detail.configure(text='Preparing...')
         self.progress_card.pack(fill='x', padx=(0, 6), before=self.tables)
         self.progress.configure(mode='indeterminate')
         self.progress.start(12)
@@ -333,28 +458,25 @@ class ModelsPage:
             self.job = self.busy_key = None
             self.progress.stop()
             self.progress_card.pack_forget()
+            again = lambda: self._run(label, task, done, key, word)
+            if error:
+                self.result = (error, kit.AMBER if self.cancel.is_set() else kit.RED, again)
+            else:
+                words = label
+                for doing, did in (('Installing', 'Installed'), ('Deleting', 'Deleted'),
+                                   ('Switching to', 'Switched to'), ('Starting Ollama', 'Ollama started')):
+                    words = words.replace(doing, did, 1)
+                self.result = ('\u2713  ' + words, kit.GREEN, None)
+                self.result_job = self.window.after(8000, self.clear_result)
             if self.active:
                 self._draw()
-            if error:
+            elif error:
                 messagebox.showerror('Models', error, parent=self.window)
-            elif done:
+            if not error and done:
                 done()
             self.refresh()
 
         threading.Thread(target=run, daemon=True).start()
-
-    def _progress(self, status, fraction):
-        def show():
-            if fraction is None:
-                self.progress_label.configure(text=f'{self.job}: {status}')
-                return
-            self.progress.stop()
-            self.progress.configure(mode='determinate', value=fraction)
-            self.progress_label.configure(text=f'{self.job}: {fraction:.0%}')
-            self.busy_text = f'{self.busy_word} {fraction:.0%}'
-            if self.row_pill and self.row_pill.winfo_exists():
-                self.row_pill.configure(text=self.busy_text)
-        self.window.after(0, lambda: self.job and show())
 
     def _service(self, service_id):
         service = next(s for s in self.controller.services() if s.id == service_id)
@@ -383,10 +505,6 @@ class ModelsPage:
         self.install(name)
         self.custom.set('')
 
-    def _pull(self, host, name):
-        self._ensure_ollama()
-        models.pull_model(host, name, self._progress, self.cancel)
-
     def _room_for(self, gigabytes):
         """Refuse a download that would not fit, before it starts."""
         if not gigabytes or not self.free or gigabytes + 1 <= self.free:
@@ -396,25 +514,13 @@ class ModelsPage:
         return False
 
     def install(self, name):
-        host = self.host()
-        if self._room_for(models.size_of(name)):
-            self._run(f'Installing {name}', lambda: self._pull(host, name), key=name, word='Installing')
+        if not self.job and not self._has(name) and self._room_for(models.size_of(name)):
+            self._download([('language', name)])
 
     def install_needed(self):
-        missing, host = self._missing(), self.host()
-
-        if not self._room_for(sum(gigabytes for *_, gigabytes in missing)):
-            return
-
-        def task():
-            for kind, name, _ in missing:
-                if self.cancel.is_set():
-                    return
-                if kind == 'language':
-                    self._pull(host, name)
-                else:
-                    self._fetch_speech(name)
-        self._run('Installing required models', task)
+        missing = self._missing()
+        if not self.job and missing and self._room_for(sum(gigabytes for *_, gigabytes in missing)):
+            self._download([(kind, name) for kind, name, _ in missing])
 
     def delete(self, name):
         """Only offered for models nothing needs; checked again here."""
@@ -427,25 +533,9 @@ class ModelsPage:
             models.delete_model(host, name, active, force=True)
         self._run(f'Deleting {name}', task, key=name, word='Removing')
 
-    def _fetch_speech(self, size):
-        """Downloads one speech model; runs on the job's thread."""
-        settings = self.controller.settings()
-        _, python = voice_settings(settings)
-        environment = dict(os.environ, HF_HUB_OFFLINE='0')
-        process = subprocess.Popen(models.speech_download_command(python, models.speech_hub(settings), size),
-                                   env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        while process.poll() is None:
-            if self.cancel.wait(0.5):
-                process.terminate()
-                raise models.ModelError('Download cancelled.')
-        if process.returncode:
-            raise models.ModelError('The speech model could not be downloaded. Check the internet connection.')
-
     def install_speech(self, size):
-        if self._room_for(models.size_of(size)):
-            self._run(f'Installing speech model {size}', lambda: self._fetch_speech(size),
-                      key='speech:' + size, word='Installing')
+        if not self.job and not self.speech.get(size) and self._room_for(models.size_of(size)):
+            self._download([('speech', size)])
 
     def delete_speech(self, size):
         if size == self.active['speech']:

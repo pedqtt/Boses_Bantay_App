@@ -4,6 +4,9 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
+import hashlib
+import io
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -133,11 +136,11 @@ class WindowFlowTests(unittest.TestCase):
                 mock.patch.object(gui, 'scrolledtext', fake), mock.patch.object(gui, 'messagebox', fake), \
                 mock.patch.object(gui, 'filedialog', fake), mock.patch.object(gui, 'kit', fake):
             fake.TclError = Exception
+            fake.panel.return_value = (fake.head, fake.body)
             fake.StringVar.return_value.get.return_value = 'qwen3:4b'
             fake.BooleanVar.return_value.get.return_value = True
             with tempfile.TemporaryDirectory() as tmp:
                 window = gui.Installer(Path(tmp, 'root'), tmp, dry_run=True)
-                window.show_models()
                 window.begin()
                 window.worker.events.put(('step', 3))
                 window.worker.events.put(('say', 'hello'))
@@ -152,6 +155,141 @@ class WindowFlowTests(unittest.TestCase):
                 window.show_done(False)
                 window.on_close()
                 self.assertTrue(fake.Tk.called)
+
+
+class SpaceTests(unittest.TestCase):
+    def test_a_new_computer_counts_tools_libraries_models_and_caches(self):
+        need = gui.space_needed({'ollama', 'ngrok', 'ffmpeg', 'packages'}, True, ['qwen3:4b', 'nomic-embed-text', 'large-v3'])
+        self.assertEqual(need['total'], need['system'] + need['folder'])
+        self.assertEqual(need['folder'], 2660 + 2382 + 262 + 2948)
+        self.assertEqual(need['system'], 3472 + 24 + 674 + 1950 + 10 + 252 + 1450)
+        self.assertLess(need['total'] / 1024, 16)  # the figure the agreement promises
+
+    def test_what_is_already_installed_is_not_counted(self):
+        need = gui.space_needed({'packages'}, False, [])
+        self.assertEqual((need['total'], need['download']), (710 + 184, 184))
+        self.assertEqual(list(need['rows']), ['packages'])
+
+
+class SpeechDownloadTests(unittest.TestCase):
+    DATA = bytes(range(256)) * 40
+
+    def server(self, drop_first=False):
+        data, dropped = self.DATA, []
+
+        class Reply(io.BytesIO):
+            status = 206
+
+        def urlopen(request, timeout=None):
+            first, last = map(int, request.get_header('Range')[6:].split('-'))
+            self.asked.append((first, last))
+            piece = data[first:last + 1]
+            if drop_first and not dropped:
+                dropped.append(1)
+                piece = piece[:100]
+            return Reply(piece)
+
+        return mock.patch.object(setup.urllib.request, 'urlopen', urlopen)
+
+    def fetch(self, sha256=None, **server):
+        with self.server(**server), mock.patch.object(setup, 'SPLIT_ABOVE', 1000):
+            setup.fetch_file(setup.Runner(say=lambda *_: None), 'https://x', self.target, len(self.DATA),
+                             sha256 or hashlib.sha256(self.DATA).hexdigest(), lambda *_: None)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.target, self.asked = Path(tmp.name) / 'model.bin', []
+
+    def test_pieces_are_joined_into_the_whole_file(self):
+        self.fetch(drop_first=True)
+        self.assertEqual(self.target.read_bytes(), self.DATA)
+
+    def test_a_half_finished_piece_is_continued(self):
+        self.target.with_name('model.bin.part0').write_bytes(self.DATA[:500])
+        self.fetch()
+        self.assertIn(500, [first for first, _ in self.asked])
+        self.assertEqual(self.target.read_bytes(), self.DATA)
+
+    def test_a_damaged_file_is_not_kept(self):
+        with self.assertRaisesRegex(OSError, 'damaged'):
+            self.fetch(sha256='0' * 64)
+        self.assertFalse(self.target.exists())
+
+
+class NgrokInstallTests(unittest.TestCase):
+    def install(self, ready):
+        ran = []
+        runner = setup.Runner(say=lambda *_: None)
+        runner.run = lambda command, **_: ran.append([str(part) for part in command])
+        runner.pause = lambda *_: None
+        with mock.patch.object(setup, 'ngrok_ready', return_value=ready):
+            setup.install_ngrok(runner)
+        return ran
+
+    def test_the_old_package_is_removed_before_the_store_one(self):
+        first, second = self.install(True)
+        self.assertIn('uninstall', first)
+        self.assertIn('msstore', second)
+
+    def test_a_failed_install_is_explained(self):
+        with self.assertRaisesRegex(setup.SetupError, 'Microsoft Store'):
+            self.install(False)
+
+    def test_an_old_agent_is_not_counted_as_installed(self):
+        with mock.patch.object(setup, 'find_tool', return_value='ngrok.exe'), \
+                mock.patch.object(setup, 'ngrok_version', return_value=(3, 3, 1)):
+            self.assertFalse(setup.ngrok_ready())
+
+
+class SafetyTests(unittest.TestCase):
+    def test_failures_are_explained(self):
+        self.assertIn('internet', setup.explain(['ReadTimeoutError: Read timed out.']))
+        self.assertIn('disk is full', setup.explain(['OSError: [Errno 28] No space left on device']))
+        self.assertIn('in use', setup.explain(['PermissionError: [WinError 32] being used by another process']))
+        self.assertIn('log folder', setup.explain(['something else']))
+
+    def test_winget_lines_become_progress(self):
+        self.assertAlmostEqual(setup.winget_fraction('  512 MB /  1.00 GB'), 0.4)
+        self.assertAlmostEqual(setup.winget_fraction('   50%'), 0.4)
+        self.assertEqual(setup.winget_fraction('Successfully installed'), 1.0)
+        self.assertIsNone(setup.winget_fraction('Found Ollama'))
+
+    def test_a_failed_command_is_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            flag = Path(tmp) / 'tried'
+            code = f"import pathlib,sys; p=pathlib.Path(r'{flag}'); ok=p.exists(); p.write_text('x'); sys.exit(0 if ok else 1)"
+            said = []
+            runner = setup.Runner(say=said.append, detail=lambda *_: None)
+            runner.pause = lambda seconds: None
+            self.assertEqual(runner.run([sys.executable, '-c', code], attempts=3).returncode, 0)
+            self.assertEqual(len(said), 1)
+
+    def test_a_quiet_command_can_still_be_cancelled(self):
+        cancel = threading.Event()
+        runner = setup.Runner(say=lambda *_: None, detail=lambda *_: None, cancel=cancel)
+        threading.Timer(0.5, cancel.set).start()
+        started = time.time()
+        with self.assertRaises(setup.SetupError):
+            runner.run([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.assertLess(time.time() - started, 15)
+
+    def test_only_one_setup_at_a_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / '.private').mkdir()
+            first = setup.lock_setup(tmp)
+            try:
+                with self.assertRaises(setup.SetupError):
+                    setup.lock_setup(tmp)
+            finally:
+                first.close()
+            setup.lock_setup(tmp).close()
+
+    def test_a_half_made_environment_is_not_trusted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            broken = Path(tmp) / 'python.exe'
+            broken.write_bytes(b'')
+            self.assertFalse(setup.venv_works(broken))
 
 
 class ModelChoiceTests(unittest.TestCase):

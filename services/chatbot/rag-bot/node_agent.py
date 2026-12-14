@@ -112,6 +112,15 @@ def local_health(env=None, opener=urlopen):
 
 
 # ------------------------------------------------------------------ agent
+CHECK_SECONDS = 2    # how often this computer asks Supabase for changes
+HEALTH_SECONDS = 20  # how often it tests its own services
+
+
+def display_id(number):
+    """The computer's ID as shown to staff, for example HOST-0000-0001."""
+    return f'HOST-{int(number) // 10000:04d}-{int(number) % 10000:04d}' if number else ''
+
+
 class NodeAgent:
     def __init__(self, base_url, api_key, identity_path=DEFAULT_IDENTITY, opener=urlopen, request_timeout=8):
         self.base_url = (base_url or '').rstrip('/')
@@ -152,6 +161,16 @@ class NodeAgent:
             self.identity_path.unlink()
         except FileNotFoundError:
             pass
+
+    def _sync_record(self, result):
+        """Keep the stored name and ID the same as the database, which assigns them."""
+        if not isinstance(result, dict):
+            return result
+        record = {key: result[key] for key in ('node_name', 'node_number') if result.get(key)}
+        identity = self.identity() if record else None
+        if identity and any(identity.get(key) != value for key, value in record.items()):
+            self._save_identity({**identity, **record})
+        return result
 
     # -- Supabase RPC
     def _rpc(self, name, args):
@@ -204,7 +223,7 @@ class NodeAgent:
     def bootstrap(self):
         """Gateway settings and the Ngrok token for this start-up. Keep in memory only."""
         try:
-            return self._handle_revoked(self._rpc('bb_node_bootstrap', self._credentials()))
+            return self._sync_record(self._handle_revoked(self._rpc('bb_node_bootstrap', self._credentials())))
         except NodeRevoked:
             self.forget()
             raise
@@ -215,17 +234,30 @@ class NodeAgent:
         args = {**self._credentials(), 'p_health': health, 'p_app_version': APP_VERSION,
                 'p_models': models, 'p_request_count': request_count}
         try:
-            return self._handle_revoked(self._rpc('bb_node_heartbeat', args))
+            return self._sync_record(self._handle_revoked(self._rpc('bb_node_heartbeat', args)))
         except NodeRevoked:
             self.forget()
             raise
 
-    def run(self, stop_event, interval=20, on_status=None, health_source=local_health):
+    def run(self, stop_event, interval=CHECK_SECONDS, on_status=None, health_source=local_health,
+            health_seconds=HEALTH_SECONDS):
         """Heartbeat until stopped or revoked. Network errors are retried quietly."""
+        was_enrolled = False
+        health = models = None
+        checked = 0.0
         while not stop_event.is_set():
+            if was_enrolled and not self.enrolled:
+                # Another request (for example at service start) found the revocation first.
+                if on_status: on_status('revoked', 'An administrator revoked this computer.')
+                return
             if self.enrolled:
+                was_enrolled = True
                 try:
-                    health, models = health_source()
+                    # Check in often so renames and revocations arrive quickly; test the local
+                    # services (and the shared address) less often, as before.
+                    if health is None or time.monotonic() - checked >= health_seconds:
+                        health, models = health_source()
+                        checked = time.monotonic()
                     self.heartbeat(health, models)
                     if on_status: on_status('online' if health.get('ready') else 'degraded', health)
                 except NodeRevoked as error:
@@ -236,7 +268,7 @@ class NodeAgent:
             stop_event.wait(interval)
 
 
-def start_background(on_status=None, interval=20, health_source=local_health):
+def start_background(on_status=None, interval=CHECK_SECONDS, health_source=local_health):
     """Start heartbeats in a daemon thread if this computer is enrolled."""
     agent = NodeAgent.from_config()
     stop = threading.Event()

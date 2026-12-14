@@ -10,6 +10,7 @@ Supabase was indexed with it, so switching it would break search.
 import json
 import re
 import shutil
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -65,6 +66,35 @@ class ModelError(RuntimeError):
     """A readable problem for the person using the app."""
 
 
+class ModelNetworkError(ModelError):
+    """The download broke off; trying again continues where it stopped."""
+
+
+NETWORK_WORDS = ('dial tcp', 'timeout', 'timed out', 'connection', 'eof', 'no such host', 'tls', 'network', 'reset by peer')
+
+
+class Meter:
+    """'1.2 of 2.4 GB · 12 MB/s · 2 min left' for a download."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.samples = clock, []
+
+    def text(self, done, total):
+        now = self.clock()
+        self.samples = [(t, d) for t, d in self.samples if now - t <= 8] + [(now, done)]
+        unit, size = ('GB', 1e9) if total >= 1e9 else ('MB', 1e6)
+        parts = [f'{done / size:.1f} of {total / size:.1f} {unit}']
+        began, first = self.samples[0]
+        if now - began >= 4 and done <= first:
+            parts.append('waiting for data')
+        elif now - began >= 1 and done > first:
+            speed = (done - first) / (now - began)
+            left = (total - done) / speed
+            parts.append(f'{speed / 1e6:.1f} MB/s')
+            parts.append(f'{left / 60:.0f} min left' if left >= 90 else f'{max(left, 1):.0f} s left')
+        return '  \u00b7  '.join(parts)
+
+
 def valid_name(name):
     return bool(name) and len(name) <= 200 and bool(NAME_PATTERN.match(name))
 
@@ -109,9 +139,11 @@ def _request(host, path, body, method, timeout):
 
 
 def pull_model(host, name, progress=None, cancel=None):
-    """Download a model through Ollama. progress(status, fraction or None)."""
+    """Download a model through Ollama. progress(status, fraction or None).
+    With a fraction, status is the amount, speed and time left for the whole model."""
     if not valid_name(name):
         raise ModelError('That is not a valid model name. Use a name such as qwen3:4b.')
+    layers, meter = {}, Meter()  # a model is several files; show them as one download
     try:
         with _request(host, '/api/pull', {'model': name, 'stream': True}, 'POST', 120) as response:
             last = ''
@@ -120,15 +152,26 @@ def pull_model(host, name, progress=None, cancel=None):
                     raise ModelError('Download cancelled. Installing it again continues where it stopped.')
                 event = json.loads(line)
                 if event.get('error'):
-                    raise ModelError(f'Ollama could not download {name}: {event["error"]}')
+                    problem = str(event['error'])
+                    if 'no space' in problem.lower():
+                        raise ModelError('The disk is full. Free some space, then try again.')
+                    if any(word in problem.lower() for word in NETWORK_WORDS):
+                        raise ModelNetworkError(f'The internet connection failed while downloading {name}.')
+                    raise ModelError(f'Ollama could not download {name}: {problem}')
                 last = str(event.get('status') or '')
                 total, done = event.get('total'), event.get('completed')
-                if progress:
-                    progress(last, (done or 0) / total if total else None)
-    except (OSError, ValueError) as error:
-        raise ModelError(f'The download of {name} stopped: {error}') from None
+                if not progress:
+                    continue
+                if not total:
+                    progress(last, None)
+                    continue
+                layers[event.get('digest') or last] = (done or 0, total)
+                done, total = (sum(values) for values in zip(*layers.values()))
+                progress(meter.text(done, total), done / total)
+    except (OSError, ValueError):
+        raise ModelNetworkError(f'The download of {name} was interrupted. Check the internet connection.') from None
     if last != 'success':
-        raise ModelError(f'The download of {name} did not finish. Try again.')
+        raise ModelNetworkError(f'The download of {name} did not finish.')
 
 
 def delete_model(host, name, active, force=False):

@@ -16,6 +16,8 @@ GUIDES = {
                             'Install the required models. Selectable models may be changed at any time.'),
     'page:Setup': guide('Setup', '', 'System checks and host approval.',
                         'Resolve required items, then enter the enrollment code.'),
+    'page:Host details': guide('Host details', '', 'How this computer is registered.',
+                               'Give the ID to your administrator when asking for help.'),
     'page:Logs': guide('Logs', OPTIONAL, 'Service activity records. Secret keys are hidden.',
                        'Review when a service fails to start. Newest entries appear last.'),
     # services

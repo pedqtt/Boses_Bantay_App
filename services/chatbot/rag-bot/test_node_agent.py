@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 import node_agent
-from node_agent import NodeAgent, NodeError, NodeRevoked, local_health, protect, unprotect
+from node_agent import NodeAgent, NodeError, NodeRevoked, local_health, protect, unprotect, display_id
 
 BASE = 'https://project.supabase.test'
 
@@ -76,7 +76,7 @@ class FakeSupabase:
             if node['status'] != 'active':
                 return _Response(b'{"status":"revoked"}')
             node.update(health=args['p_health'], last_seen='now')
-            return _Response(b'{"status":"active","heartbeat_seconds":20}')
+            return _Response(json.dumps({'status': 'active', 'node_name': node['name'], 'node_number': 7, 'heartbeat_seconds': 20}).encode())
         self._error(request, 404, 'unknown')
 
 
@@ -141,8 +141,40 @@ class NodeAgentTests(unittest.TestCase):
                 self.fake.offline = False
                 next(iter(self.fake.nodes.values()))['status'] = 'revoked'
             return {'gateway': 'online', 'whisper': 'online', 'ollama': 'online', 'ready': True}, {}
-        self.agent.run(stop, interval=0, on_status=lambda state, detail: seen.append(state), health_source=health)
+        self.agent.run(stop, interval=0, on_status=lambda state, detail: seen.append(state), health_source=health, health_seconds=0)
         self.assertEqual(seen, ['online', 'error', 'revoked'])
+
+    def test_rename_in_web_admin_reaches_this_computer(self):
+        self.fake.add_code('JJJJJ-KKKKK', 'Old name')
+        self.agent.enroll('JJJJJ-KKKKK')
+        next(iter(self.fake.nodes.values()))['name'] = 'Hall PC'
+        self.agent.heartbeat({'ready': True}, {})
+        self.assertEqual(self.agent.identity()['node_name'], 'Hall PC')
+        self.assertEqual(display_id(self.agent.identity()['node_number']), 'HOST-0000-0007')
+        self.assertTrue(self.agent.identity()['node_secret'])
+
+    def test_run_loop_reports_revocation_found_elsewhere(self):
+        self.fake.add_code('LLLLL-MMMMM')
+        self.agent.enroll('LLLLL-MMMMM')
+        seen = []
+        def health():
+            self.agent.forget()  # as when bootstrap discovers the revocation
+            return {'ready': True}, {}
+        self.agent.run(threading.Event(), interval=0, on_status=lambda state, detail: seen.append(state), health_source=health)
+        self.assertEqual(seen, ['error', 'revoked'])
+
+    def test_checks_in_often_without_retesting_services_each_time(self):
+        self.fake.add_code('NNNNN-PPPPP')
+        self.agent.enroll('NNNNN-PPPPP')
+        health_calls, seen, stop = [], [], threading.Event()
+        def health():
+            health_calls.append(1)
+            return {'ready': True}, {}
+        def on_status(state, detail):
+            seen.append(state)
+            if len(seen) == 3: stop.set()
+        self.agent.run(stop, interval=0, on_status=on_status, health_source=health, health_seconds=60)
+        self.assertEqual((len(seen), len(health_calls)), (3, 1))
 
     def test_not_enrolled_and_unconfigured_errors_are_readable(self):
         with self.assertRaisesRegex(NodeError, 'not enrolled yet'):

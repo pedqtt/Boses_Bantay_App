@@ -76,7 +76,32 @@ def rounded(widget, width, height, radius, fill, background, outline=None):
     def draw(pen, s):
         pen.rounded_rectangle((0, 0, width * s - 1, height * s - 1), radius * s, fill=fill,
                               outline=outline, width=s if outline else 0)
+    if Image is None:
+        return plain_rounded(widget, int(width), int(height), radius, fill, background, outline)
     return art(widget, ('box', radius, fill, outline), draw, width, height, background)
+
+
+def plain_rounded(widget, width, height, radius, fill, background, outline=None):
+    """The same box drawn with tkinter alone, smoothing each edge pixel by how much of it is covered."""
+    window = widget.winfo_toplevel()
+    cache = window.__dict__.setdefault('_art', {})
+    key = ('plain', width, height, radius, fill, background, outline)
+    if key not in cache:
+        radius = min(radius, width / 2, height / 2)
+        half_w, half_h = width / 2, height / 2
+
+        def colour(x, y):
+            qx, qy = abs(x + 0.5 - half_w) - (half_w - radius), abs(y + 0.5 - half_h) - (half_h - radius)
+            outside = (max(qx, 0) ** 2 + max(qy, 0) ** 2) ** 0.5 + min(max(qx, qy), 0) - radius
+            covered, inside = (min(1.0, max(0.0, 0.5 - d)) for d in (outside, outside + 1))
+            if not outline:
+                return mix(background, fill, covered)
+            return mix(mix(background, outline, covered), fill, inside)
+
+        picture = tk.PhotoImage(master=window, width=width, height=height)
+        picture.put(' '.join('{%s}' % ' '.join(colour(x, y) for x in range(width)) for y in range(height)))
+        cache[key] = picture
+    return cache[key]
 
 
 class Button(tk.Canvas):

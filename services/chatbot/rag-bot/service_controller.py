@@ -16,6 +16,8 @@ from shared_config import load_runtime_config, shared_env_path
 from start_all import BACKEND, PROJECT, read_url, voice_settings
 from dashboard_logs import DashboardLogs
 from expo_connection import expo_connection, qr_png
+import model_manager
+from model_manager import active_models as models_in_use
 import node_agent
 import pool_tunnel
 from datetime import datetime, timezone, timedelta
@@ -51,6 +53,58 @@ $results = @(foreach ($target in $targets) {
 })
 ConvertTo-Json -InputObject $results -Compress
 '''
+
+
+READY_SECONDS = {'ollama': 90, 'whisper': 300, 'api': 90, 'ngrok': 60}  # the longest each may take
+
+
+NGROK_NEEDED = (3, 20)  # older agents do not know --url and --pooling-enabled
+NGROK_STUCK_SECONDS = 20 * 60
+NGROK_UPDATING = 'Ngrok is updating itself. This can take several minutes; it carries on by itself.'
+
+
+def ngrok_version(executable):
+    said = subprocess.run([str(executable), 'version'], capture_output=True, text=True, timeout=30,
+                          creationflags=subprocess.CREATE_NO_WINDOW).stdout or ''
+    found = re.search(r'(\d+)\.(\d+)\.(\d+)', said)
+    return tuple(int(part) for part in found.groups()) if found else None
+
+
+def ngrok_updaters(executable, snapshot):
+    """'ngrok update' processes already working on this agent."""
+    wanted = normalized(executable)
+    return [p for p in snapshot.get('processes') or []
+            if (p.get('name') or '').casefold() == 'ngrok.exe' and wanted in normalized(p.get('command'))
+            and normalized(p.get('command')).rstrip().rstrip('"').endswith(' update')]
+
+
+def seconds_running(process):
+    try:
+        began = datetime.fromisoformat(str(process.get('started'))[:19] + '+00:00')
+    except ValueError:
+        return 0
+    return (datetime.now(timezone.utc) - began).total_seconds()
+
+
+def explain_start(text):
+    """Why a service stopped, in words a person can act on, from what it wrote to its log."""
+    low = text.lower()
+    for words, advice in (
+            (('no module named', 'modulenotfounderror'), 'Some files are missing. Run the setup file again to repair them.'),
+            (('localentrynotfounderror', "unable to open file 'model.bin", 'offline mode is enabled'),
+             'The speech model is missing. Install it in Models.'),
+            (('out of memory', 'memoryerror', 'failed to allocate'),
+             'Not enough memory. Close other programs or choose a smaller model.'),
+            (('cublas', 'cudnn', 'cuda driver'), 'The graphics card could not be used. Update the NVIDIA driver, then try again.'),
+            (('address already in use', '10048'), 'Another program is using its port. Restart the computer, then try again.'),
+            (('unknown flag', 'err_ngrok_121'), 'Ngrok is too old. Try again so it can update itself.'),
+            (('err_ngrok_108',), 'The Ngrok account is already in use on too many computers.'),
+            (('err_ngrok_105', 'err_ngrok_107'), 'Ngrok rejected the account token. Connect this computer again.'),
+    ):
+        if any(word in low for word in words):
+            return advice
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1][:140] if lines else 'It closed without saying why. Open Logs for details.'
 
 
 def normalized(value):
@@ -115,6 +169,7 @@ class ServiceController:
         except (OSError,subprocess.SubprocessError):
             pass
 
+        candidates.insert(0,local/'Programs/ngrok/ngrok.exe')  # the current agent setup installs
         found=shutil.which('ngrok')
         candidates.extend(sorted((local/'Microsoft/WinGet/Packages').glob('Ngrok.Ngrok_*/ngrok.exe')))  # winget, before PATH refreshes
         candidates.extend([
@@ -310,6 +365,30 @@ class ServiceController:
         if owners: return {'label':'Port in use by another process','running':False,'targets':[]}
         return {'label':'Stopped','running':False,'targets':[]}
 
+    def ngrok_current(self, executable):
+        """True when the agent is new enough. Otherwise its own updater runs (only ever one), for as
+        long as it needs: killing it after a few minutes meant a slow connection never finished."""
+        have = ngrok_version(executable)
+        if have is None or have >= NGROK_NEEDED:
+            self._ngrok_updater = None
+            return True
+        running = ngrok_updaters(executable, self.snapshot())
+        stuck = [p for p in running if seconds_running(p) > NGROK_STUCK_SECONDS]
+        if stuck:
+            self.stop_targets(stuck, 'Stalled Ngrok update')
+        if len(running) > len(stuck):
+            return False
+        ended = getattr(self, '_ngrok_updater', None)
+        if ended is not None and ended.poll() is not None:
+            self._ngrok_updater = None
+            raise RuntimeError(f'Ngrok {".".join(map(str, have))} is too old and could not update itself. '
+                               'Check the internet connection and Windows Security (Protection history), then try again.')
+        with (self.private / 'ngrok-update.log').open('ab') as log:
+            self._ngrok_updater = subprocess.Popen([str(executable), 'update'], stdin=subprocess.DEVNULL, stdout=log,
+                                                   stderr=log, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.record_event('ngrok', 'Updating the Ngrok agent.')
+        return False
+
     def start(self, service_id, expo_mode='lan', by_supervisor=False):
         with self.lock:
             service = next(s for s in self.services() if s.id == service_id)
@@ -324,6 +403,7 @@ class ServiceController:
                 executable=self.ngrok_binary()
                 if not executable: raise RuntimeError('Ngrok is not installed. Download the Windows agent from https://ngrok.com/downloads/windows, then reopen this dashboard.')
                 if not by_supervisor: self.pool.resume()
+                if not self.ngrok_current(executable): raise RuntimeError(NGROK_UPDATING)
                 pooled=self.pooled_ngrok(executable)
                 if pooled:
                     # Enrolled computer: join the barangay's shared address with the
@@ -381,6 +461,64 @@ class ServiceController:
                     time.sleep(0.25)
                 return 'Ngrok did not publish an HTTPS URL for port 8503. Check the Ngrok logs and account connection.'
             return service.title+' is starting. Its status will update shortly.'
+
+    def _new_log_text(self, service_id, offset):
+        try:
+            with (self.private / f'control-{service_id}.log').open('rb') as log:
+                log.seek(offset)
+                return log.read()[-8000:].decode('utf-8', 'replace')
+        except OSError:
+            return ''
+
+    def _missing_speech_model(self):
+        settings = self.settings()
+        size = models_in_use(settings)['speech']
+        return size in model_manager.SPEECH_SIZES and not model_manager.speech_installed(
+            model_manager.speech_hub(settings), size)
+
+    def start_ready(self, service_id, report=lambda state, seconds: None, cancel=None):
+        """Start one service and wait until it really answers. Returns (ok, message)."""
+        cancel = cancel or threading.Event()
+        service = next(s for s in self.services() if s.id == service_id)
+        path = self.private / f'control-{service_id}.log'
+        try:
+            offset = path.stat().st_size
+        except OSError:
+            offset = 0
+        began = time.monotonic()
+        try:
+            report('starting', 0)
+            if not self.status(service, self.snapshot())['running']:
+                if service_id == 'whisper' and self._missing_speech_model():
+                    return False, 'The speech model is not installed. Install it in Models.'
+                if service_id == 'ngrok' and self.ngrok_binary():
+                    while not self.ngrok_current(self.ngrok_binary()):
+                        seconds = int(time.monotonic() - began)
+                        if seconds > NGROK_STUCK_SECONDS:
+                            return False, NGROK_UPDATING
+                        report('updating', seconds)
+                        if cancel.wait(3):
+                            return False, 'cancelled'
+                    began = time.monotonic()
+                message = self.start(service_id)
+                if service_id == 'ngrok' and 'automatically once' in message:
+                    return True, 'waiting'
+                if service_id == 'ngrok' and message.startswith('Ngrok did not publish'):
+                    return False, explain_start(self._new_log_text(service_id, offset))
+            gone = 0
+            while time.monotonic() - began < READY_SECONDS.get(service_id, 90):
+                state = self.status(service, self.snapshot())
+                if state['label'] == 'Running':
+                    return True, ''
+                gone = 0 if state['running'] else gone + 1
+                if gone >= 3:  # it was started and is no longer there
+                    return False, explain_start(self._new_log_text(service_id, offset))
+                report('starting', int(time.monotonic() - began))
+                if cancel.wait(1):
+                    return False, 'cancelled'
+            return False, f'Not ready after {READY_SECONDS.get(service_id, 90)} seconds. Open Logs for details.'
+        except Exception as error:
+            return False, str(error)
 
     def stop(self, service_id, by_user=True):
         with self.lock:

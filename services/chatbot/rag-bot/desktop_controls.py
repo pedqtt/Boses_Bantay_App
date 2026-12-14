@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw
 
 from service_controller import ServiceController
 from models_page import ModelsPage
+import platform
 import model_manager
 import node_agent
 import ui_kit as kit
@@ -19,6 +20,7 @@ from ui_kit import BG, WHITE, TEXT, MUTED, BLUE, GREEN, AMBER, RED, LINE
 PAGES = {'Services': 'Get this computer ready, then keep it running.',
          'AI models': 'Download what this computer needs.',
          'Setup': 'See what is ready and connect this computer.',
+         'Host details': 'How this computer is registered and connected.',
          'Logs': 'What each service has been doing.'}
 # check name -> words a first-time user understands
 PLAIN = {'Chatbot Python environment': 'Chatbot files', 'Whisper files and Python': 'Voice-to-text files',
@@ -28,6 +30,7 @@ PLAIN = {'Chatbot Python environment': 'Chatbot files', 'Whisper files and Pytho
          'Node.js / Expo': 'Developer tools'}
 
 from shared_config import PROJECT
+import single_instance
 try: import dev_tools  # temporary development tab; delete dev_tools.py to drop it
 except ImportError: dev_tools=None
 
@@ -41,7 +44,7 @@ class DesktopControls:
         self.service_cards={}; self.current_states={}; self.setup_checked=False; self.log_request=0
         self.page_shown=None; self.page_job=None; self.missing_models=[]; self.models_unknown=False; self.enrolled=False; self.ready_open=True; self.check_items=[]
         self._build(); self.root.protocol('WM_DELETE_WINDOW',self.close)
-        self.node_stop=None
+        self.node_stop=None; self.told_background=False
         self.refresh_status(); self._schedule_status_refresh()
         self._start_node_agent()
 
@@ -60,8 +63,9 @@ class DesktopControls:
         self.services_content=self.pages['Services'].inner
         self.setup_content=self.pages['Setup'].inner
         self.logs_content=self.pages['Logs'].inner
-        self._build_services(); self._build_setup(); self._build_logs()
+        self._build_services(); self._build_setup(); self._build_host(); self._build_logs()
         self.models=ModelsPage(self.pages['AI models'].inner,self.root,self.controller)
+        self.models.on_download=lambda words:self.steps[1]['detail'].configure(text=words)
         def open_feature(key):
             self.show_page('AI models'); self.models.open_feature(key)
         if dev:self.dev_page=dev_tools.DevPage(self.pages['Dev'].inner,self.root,self.controller,dev)
@@ -100,15 +104,26 @@ class DesktopControls:
         """Enrollment, always visible at the foot of the sidebar."""
         shade='#f5f7fb'
         box=tk.Frame(self.shell.side,bg=shade,cursor='hand2',highlightbackground=LINE,highlightthickness=1)
-        box.pack(side='bottom',fill='x',padx=12,pady=12)
-        self.tile_dot=tk.Label(box,text='\u25cf',bg=shade,fg=kit.SIDE_DIM,font=(kit.FONT, 9),borderwidth=0)
-        self.tile_dot.pack(side='left',padx=(14,10))
-        row=tk.Frame(box,bg=shade); row.pack(side='left',pady=10)
-        self.tile_node=tk.Label(row,text='Checking...',bg=shade,fg=kit.SIDE_ON,font=(kit.SEMI, 11),borderwidth=0,padx=0,pady=0)
-        self.tile_node.pack(anchor='w')
-        tk.Label(row,text='This computer',bg=shade,fg=kit.SIDE_TEXT,font=(kit.FONT, 9),borderwidth=0,padx=0,pady=0).pack(anchor='w',pady=(1,0))
+        leave=tk.Label(self.shell.side,text='Quit app',bg=self.shell.side['bg'],fg=kit.SIDE_TEXT,font=(kit.FONT, 9),cursor='hand2')
+        leave.pack(side='bottom',pady=(0,10)); leave.bind('<Button-1>',lambda _event:self.quit())
+        box.pack(side='bottom',fill='x',padx=12,pady=(12,6))
+        def words(parent,text,colour,font):
+            label=tk.Label(parent,text=text,bg=shade,fg=colour,font=font,borderwidth=0,padx=0,pady=0,anchor='w',justify='left')
+            return label
+        top=tk.Frame(box,bg=shade); top.pack(fill='x',padx=14,pady=(10,8))
+        heading=words(top,'This computer',kit.SIDE_TEXT,(kit.FONT, 9)); heading.pack(fill='x')
+        self.tile_name=words(top,'Checking...',kit.SIDE_ON,(kit.SEMI, 11))
+        self.tile_name.configure(wraplength=150); self.tile_name.pack(fill='x',pady=(1,0))
+        state=tk.Frame(top,bg=shade); state.pack(fill='x',pady=(3,0))
+        self.tile_dot=words(state,'\u25cf',kit.SIDE_DIM,(kit.FONT, 9)); self.tile_dot.pack(side='left',padx=(0,6))
+        self.tile_node=words(state,'',kit.SIDE_TEXT,(kit.FONT, 9)); self.tile_node.pack(side='left')
+        rule=tk.Frame(box,bg=LINE,height=1); rule.pack(fill='x')
+        foot=tk.Frame(box,bg=shade); foot.pack(fill='x',padx=14,pady=(7,9))
+        tag=words(foot,'ID',kit.SIDE_TEXT,(kit.FONT, 9)); tag.pack(side='left')
+        self.tile_id=words(foot,'\u2014',kit.SIDE_ON,('Consolas', 10)); self.tile_id.pack(side='right')
         def open_setup(_event):self.show_page('Setup')
-        for widget in (box,*box.winfo_children(),*row.winfo_children()):widget.bind('<Button-1>',open_setup)
+        for widget in (box,top,state,foot,rule,heading,self.tile_name,self.tile_dot,self.tile_node,tag,self.tile_id):
+            widget.bind('<Button-1>',open_setup)
         kit.round_corners(box,10)
 
     def _build_services(self):
@@ -147,6 +162,13 @@ class DesktopControls:
         self.progress=ttk.Progressbar(head,mode='indeterminate',length=80,style='Blue.Horizontal.TProgressbar')
         self.online_label=tk.Label(head,text='',bg=kit.HEAD,fg=MUTED,font=(kit.FONT, 11)); self.online_label.pack(side='left',padx=12)
         table=self._service_table(body)
+        self.start_strip=tk.Frame(body,bg=WHITE); self.service_table=table
+        line=tk.Frame(self.start_strip,bg=WHITE); line.pack(fill='x',padx=kit.PAD,pady=(10,6))
+        self.strip_buttons=tk.Frame(line,bg=WHITE); self.strip_buttons.pack(side='right')
+        self.strip_label=tk.Label(line,text='',bg=WHITE,fg=TEXT,font=(kit.SEMI, 11),anchor='w',justify='left',wraplength=520)
+        self.strip_label.pack(side='left',fill='x')
+        self.strip_bar=ttk.Progressbar(self.start_strip,maximum=1.0,style='Blue.Horizontal.TProgressbar')
+        self.start_cancel=threading.Event(); self.strip_job=None
         order=[key for key in ('ollama','whisper','api','ngrok') if key in services]
         for index,key in enumerate(order): self._add_service_card(services.pop(key),table,index)
         kit.column_lines(table,(1,2,3))
@@ -190,12 +212,88 @@ class DesktopControls:
         badge,control=self._service_row(table,service,index,about.get(service.id,''))
         def toggle(s=service):
             if self.current_states.get(s.id,{}).get('running'):self.confirm_stop(s)
-            else:self.run_action('Starting '+s.title,lambda:self.controller.start(s.id))
+            else:self.start_services([s.id])
         switch=kit.Switch(control,toggle); switch.pack()
         self.service_cards[service.id]={'service':service,'badge':badge,'switch':switch}
 
     def start_needed(self):
-        self.run_action('Starting services',lambda:self.controller.start_all(include_expo=False))
+        self.start_services(['ollama','whisper','api','ngrok'])
+
+    def _strip(self,words,colour=TEXT,share=None,buttons=()):
+        """The one line above the services that says what is happening."""
+        if self.strip_job:self.root.after_cancel(self.strip_job); self.strip_job=None
+        self.start_strip.pack(fill='x',before=self.service_table)
+        self.strip_label.configure(text=words,fg=colour)
+        for child in self.strip_buttons.winfo_children():child.destroy()
+        for label,command in buttons:kit.Button(self.strip_buttons,label,command,'link').pack(side='left',padx=(8,0))
+        if share is None:self.strip_bar.pack_forget()
+        else:
+            self.strip_bar.configure(value=share); self.strip_bar.pack(fill='x',padx=kit.PAD,pady=(0,10))
+
+    def _hide_strip(self):
+        self.strip_job=None; self.start_strip.pack_forget()
+
+    def start_services(self,ids):
+        """Start them one at a time, waiting for each, and say what failed and why."""
+        if self.busy:return
+        ids=[key for key in ids if key in self.service_cards]
+        titles={key:self.service_cards[key]['service'].title for key in ids}
+        self.start_cancel.clear()
+        self.head_status.configure(text='Starting…',bg=kit.BLUE_SOFT,fg=BLUE)
+        for key in ids:
+            if not self.current_states.get(key,{}).get('running'):
+                self.service_cards[key]['badge'].configure(text='Waiting',fg=MUTED)
+
+        def later(action):
+            try:self.root.after(0,action)
+            except (tk.TclError,RuntimeError):pass  # the window was closed
+
+        def report(key,number,state,seconds):
+            def show():
+                self.service_cards[key]['badge'].configure(text=f'Starting {seconds}s' if seconds else 'Starting',fg=AMBER)
+                count=f'  ({number} of {len(ids)})' if len(ids)>1 else ''
+                hint='  Loading the speech model can take a few minutes.' if key=='whisper' and seconds>10 else ''
+                words=f'Starting {titles[key]}{count}{hint}'
+                if state=='updating':
+                    words=f'Updating Ngrok{count}  {seconds//60}:{seconds%60:02d}  This happens once and can take several minutes.'
+                    self.service_cards[key]['badge'].configure(text='Updating',fg=AMBER)
+                self._strip(words,share=(number-1)/len(ids),
+                            buttons=(('Cancel',self.start_cancel.set),))
+            later(show)
+
+        def ended(key,ok,message):
+            label,colour=('Waiting for API',AMBER) if message=='waiting' else ('Running',GREEN) if ok else ('Failed',RED)
+            later(lambda:self.service_cards[key]['badge'].configure(text=label,fg=colour))
+
+        def task():
+            results={}
+            for number,key in enumerate(ids,start=1):
+                if self.start_cancel.is_set():break
+                if key=='ngrok' and 'api' in results and not results['api'][0]:
+                    results[key]=(False,'skipped')
+                    continue
+                results[key]=self.controller.start_ready(
+                    key,lambda state,seconds,k=key,n=number:report(k,n,state,seconds),self.start_cancel)
+                ended(key,*results[key])
+            return results
+
+        def done(results,error):
+            failed=[(key,message) for key,(ok,message) in (results or {}).items() if not ok and message not in ('skipped','cancelled')]
+            again=('Try again',lambda:self.start_services(ids))
+            if error:self._strip(error,RED,buttons=(again,))
+            elif self.start_cancel.is_set():self._strip('Stopped waiting. Services already started stay on.',AMBER,buttons=(again,))
+            elif failed:
+                words='\n'.join(f'{titles[key]} did not start. {message}' for key,message in failed)
+                self._strip(words,RED,buttons=(again,('Logs',lambda:self.show_logs(failed[0][0]))))
+            else:
+                waiting=any(message=='waiting' for _,message in results.values())
+                self._strip('Started. The public address connects when the Chatbot API is ready.' if waiting else
+                            f'\u2713  {titles[ids[0]] if len(ids)==1 else "All services"} {"is" if len(ids)==1 else "are"} running.',GREEN)
+                self.strip_job=self.root.after(8000,self._hide_strip)
+            self.refresh_status()
+
+        self._worker(task,done)
+        self.progress.stop(); self.progress.pack_forget()  # the line under the heading shows progress
 
     def _missing_models(self):
         """Needed models this computer lacks; empty when it cannot tell (Ollama stopped)."""
@@ -223,6 +321,7 @@ class DesktopControls:
         done=(self.enrolled,models_done,models_done and self.enrolled and not stopped)
         details=('Connected to the Web Admin.' if self.enrolled else 'Type the one-time code from the Web Admin.',
                  'All required models are here.' if models_done else
+                 self.models.current_download() if getattr(self,'models',None) and self.models.current_download() else
                  'Needed: '+', '.join(self.missing_models) if self.missing_models else 'Open Models to check what is here.',
                  'Everything is running.' if done[2] else f'{len(stopped)} of 4 services are stopped.' if stopped else 'Services are running.')
         current=next((index for index,value in enumerate(done) if not value),None)
@@ -332,6 +431,37 @@ class DesktopControls:
                     kit.pill(table,'Passed',GREEN).grid(row=row*2,column=2)
                 kit.column_lines(table,(1,2))
 
+    def _build_host(self):
+        """Read-only facts about this computer as a host."""
+        self.host_values={}
+        self.checked_in=None; self.host_state=self.host_pool=''
+        windows=f'{platform.system()} {platform.release()}'.strip()
+        sections=(('Registration',(('name','Name'),('id','ID'),('connection','Web Admin'),
+                                   ('pool','Shared address'),('checked','Last check-in'))),
+                  ('This machine',(('machine','Computer name'),('system','Operating system'),('version','App version'))))
+        for title,rows in sections:
+            _,body=kit.panel(self.pages['Host details'].inner,title)
+            for index,(key,label) in enumerate(rows):
+                if index:tk.Frame(body,bg=LINE,height=1).pack(fill='x',padx=kit.PAD)
+                line=tk.Frame(body,bg=WHITE); line.pack(fill='x',padx=kit.PAD,pady=9)
+                tk.Label(line,text=label,bg=WHITE,fg=MUTED,font=(kit.FONT, 11),width=18,anchor='w').pack(side='left')
+                value=tk.Label(line,text='\u2014',bg=WHITE,fg=TEXT,font=('Consolas', 11) if key=='id' else (kit.SEMI, 11),
+                               anchor='w',justify='left',wraplength=520)
+                value.pack(side='left',fill='x',expand=True)
+                self.host_values[key]=value
+        for key,text in (('machine',platform.node()),('system',windows),('version',node_agent.APP_VERSION)):
+            self.host_values[key].configure(text=text or '\u2014')
+
+    def _show_host(self,identity):
+        states={'online':'Online. All services are ready.','degraded':'Online. Some services are not running.',
+                'error':'Cannot be reached. Trying again.','revoked':'Access revoked by an administrator.'}
+        shared={'serving':'Serving residents','joined':'Just joined','waiting':'Waiting for the services to start',
+                'left':'Left until the services recover','paused':'Stopped on this computer','error':'Could not join. Trying again.'}
+        values={'name':identity.get('node_name'),'id':node_agent.display_id(identity.get('node_number')),
+                'connection':states.get(self.host_state,'Connecting...') if self.enrolled else 'Not connected',
+                'pool':shared.get(self.host_pool) if self.enrolled else None,'checked':self.checked_in}
+        for key,text in values.items():self.host_values[key].configure(text=text or '\u2014')
+
     def _build_computer_card(self):
         # Phase 2: enroll this computer with a code from the Web Admin (Services > Computers).
         head,body=kit.panel(self.setup_content,'Connect this computer',None,'enrollment')
@@ -362,8 +492,13 @@ class DesktopControls:
                 self.code_form.pack_forget(); self.node_row.pack(fill='x',padx=kit.PAD,pady=(0,14))
             else:
                 self.node_row.pack_forget(); self.code_form.pack(fill='x',padx=kit.PAD,pady=(0,14))
+            try:identity=(node_agent.NodeAgent.from_config().identity() or {}) if self.enrolled else {}
+            except node_agent.NodeError:identity={}
+            self.tile_name.configure(text=identity.get('node_name') or 'No name yet')
+            self.tile_id.configure(text=node_agent.display_id(identity.get('node_number')) or '\u2014')
             self.tile_node.configure(text='Connected' if self.enrolled else 'Not connected yet')
             self.tile_dot.configure(fg=GREEN if self.enrolled else AMBER)
+            self._show_host(identity)
         except (tk.TclError,AttributeError):pass
 
     def _start_node_agent(self):
@@ -387,7 +522,16 @@ class DesktopControls:
             labels={'online':'Online - all services ready','degraded':'Online - some services are offline','error':'Could not reach Supabase; will retry','revoked':'Revoked by an administrator. Enroll again with a new code to serve residents.'}
             pools={'serving':'Serving residents on the shared address.','joined':'Just joined the shared address.','waiting':'Will join the shared address when the Chatbot API and Ollama are running.','left':'Left the shared address until the Chatbot API and Ollama recover.','paused':'Tunnel stopped by you; press Start on Ngrok tunnel to serve residents again.','error':'Could not join the shared address; will retry.'}
             pool=pools.get(detail.get('pool'),'') if isinstance(detail,dict) else ''
-            text=(f'Enrolled as "{name}". {labels.get(state,state)}. {pool}'.strip()) if state!='revoked' else labels['revoked']
+            self.host_state=state
+            self.host_pool=detail.get('pool','') if isinstance(detail,dict) else ''
+            if state in ('online','degraded'):self.checked_in=time.strftime('%I:%M:%S %p')
+            try:current=(agent.identity() or {}).get('node_name') or name  # may be renamed in the Web Admin
+            except node_agent.NodeError:current=name
+            text=(f'Enrolled as "{current}". {labels.get(state,state)}. {pool}'.strip()) if state!='revoked' else labels['revoked']
+            if state=='revoked':
+                # A revoked computer must stop answering on the shared address at once.
+                try:self.controller.stop('ngrok',by_user=False)
+                except Exception:text+=' The tunnel could not be stopped. Press Stop all.'
             try:self.root.after(0,lambda:self._set_node_text(text))
             except (tk.TclError,RuntimeError):pass
         _agent,self.node_stop=node_agent.start_background(on_status=on_status,health_source=health_source)
@@ -571,6 +715,20 @@ class DesktopControls:
         threading.Thread(target=read,daemon=True).start()
 
     def close(self):
+        """The window goes away; hosting and monitoring carry on until Quit."""
+        if self.node_stop is None and not any(state.get('running') for state in self.current_states.values()):
+            return self.quit()
+        if not self.told_background:
+            self.told_background=True
+            messagebox.showinfo('Still running','Boses Bantay keeps serving in the background.\n\n'
+                                'Open it again to bring this window back, or use Quit app to leave it.',parent=self.root)
+        self.root.withdraw()
+
+    def show_window(self):
+        self.root.deiconify(); self.root.lift(); self.root.focus_force()
+        self.refresh_status()
+
+    def quit(self):
         if self.node_stop is not None:self.node_stop.set()
         if self.status_refresh_job is not None:
             try:self.root.after_cancel(self.status_refresh_job)
@@ -578,6 +736,7 @@ class DesktopControls:
         self.root.destroy()
 
     def run(self):
+        single_instance.listen(lambda command:self.root.after(0,self.show_window if command=='show' else self.quit))
         self.root.mainloop()
 
 def run():DesktopControls().run()
