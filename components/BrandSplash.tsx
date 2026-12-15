@@ -24,9 +24,9 @@ const HEADER_LOGO_TOP = 32; // matches HEADER_TOP in AuthScreenFrame (plus the s
 /** Minimal splash: both logos centred on the brand blue with one quiet
  *  caption. When `ready`, the logos glide up to where the header logos sit,
  *  the caption fades, and the blue backdrop dissolves into the app. */
-export function BrandSplash({ ready = false, onGone }: { ready?: boolean; onGone?: () => void }) {
+export function BrandSplash({ ready = false, destination = "auth", onGone }: { ready?: boolean; destination?: "auth" | "home"; onGone?: () => void }) {
   const insets = useSafeAreaInsets();
-  const { height } = useWindowDimensions();
+  const { height, width } = useWindowDimensions();
   const logos = useRef(new Animated.Value(0)).current; // entrance
   const divider = useRef(new Animated.Value(0)).current;
   const caption = useRef(new Animated.Value(0)).current;
@@ -58,6 +58,15 @@ export function BrandSplash({ ready = false, onGone }: { ready?: boolean; onGone
 
   const rowTop = height / 2 - HOLDER / 2 - 20; // centre of the screen, nudged up for the caption
   const travel = insets.top + HEADER_LOGO_TOP - rowTop;
+  // Already signed in: instead of the centred auth-header spot, settle onto the
+  // smaller logo pair at the top-left of the Home header (46px circles, 20px in
+  // from the left, 10px below the status-bar inset - see app/(resident)/home.tsx).
+  const HOME_SIZE = 46;
+  const homeScale = HOME_SIZE / HOLDER;
+  const homePairWidth = (HOLDER * 2 + 22 * 2 + 1) * homeScale; // the splash pair, scaled down
+  const homeTx = 20 + homePairWidth / 2 - width / 2;
+  const homeTy = insets.top + 10 + HOME_SIZE / 2 - (rowTop + HOLDER / 2);
+  const toHome = destination === "home";
 
   useEffect(() => {
     if (!ready) return;
@@ -86,7 +95,13 @@ export function BrandSplash({ ready = false, onGone }: { ready?: boolean; onGone
           left: 0,
           right: 0,
           alignItems: "center",
-          transform: [{ translateY: glide.interpolate({ inputRange: [0, 1], outputRange: [0, travel] }) }],
+          transform: toHome
+            ? [
+                { translateX: glide.interpolate({ inputRange: [0, 1], outputRange: [0, homeTx] }) },
+                { translateY: glide.interpolate({ inputRange: [0, 1], outputRange: [0, homeTy] }) },
+                { scale: glide.interpolate({ inputRange: [0, 1], outputRange: [1, homeScale] }) },
+              ]
+            : [{ translateY: glide.interpolate({ inputRange: [0, 1], outputRange: [0, travel] }) }],
         }}
       >
         <Animated.View

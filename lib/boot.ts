@@ -12,6 +12,26 @@ export function setBootRevealed(value: boolean) {
   listeners.forEach((l) => l());
 }
 
+// True once the splash has fully left the screen. Home keeps its header logos
+// hidden until then, because the splash logos glide onto that exact spot.
+let splashGone = false;
+const goneListeners = new Set<() => void>();
+export function setSplashGone(value: boolean) {
+  if (splashGone === value) return;
+  splashGone = value;
+  goneListeners.forEach((l) => l());
+}
+export function useSplashGone() {
+  return useSyncExternalStore(
+    (cb) => {
+      goneListeners.add(cb);
+      return () => goneListeners.delete(cb);
+    },
+    () => splashGone,
+    () => true
+  );
+}
+
 export function useBootRevealed() {
   return useSyncExternalStore(
     (cb) => {

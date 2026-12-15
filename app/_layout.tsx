@@ -10,6 +10,7 @@ import { AuthProvider, useAuth } from "@/lib/auth-context";
 import { colors } from "@/lib/theme";
 import { useBarsTranslucent } from "@/lib/edge-to-edge";
 import { BrandSplash } from "@/components/BrandSplash";
+import { setSplashGone as setBootSplashGone } from "@/lib/boot";
 // @ts-ignore
 import "../global.css";
 
@@ -77,7 +78,7 @@ function InitialLayout() {
           <Stack.Screen name="(resident)" />
         </Stack>
       ) : null}
-      {!splashGone ? <BrandSplash ready={initialized && splashDone} onGone={() => setSplashGone(true)} /> : null}
+      {!splashGone ? <BrandSplash ready={initialized && splashDone} destination={session || profile ? "home" : "auth"} onGone={() => { setSplashGone(true); setBootSplashGone(true); }} /> : null}
     </View>
   );
 }

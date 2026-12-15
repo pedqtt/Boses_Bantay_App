@@ -29,6 +29,37 @@ const LOGO_HOLDER = {
   justifyContent: "center" as const,
 };
 
+/** The two logos with their divider, as shown in the auth header (reused on Home).
+ *  `size` is the circle diameter; 76 is the full auth size. */
+export function BrandLogoPair({ size = 76, stacked = false }: { size?: number; stacked?: boolean }) {
+  const k = size / 76;
+  const holder = { ...LOGO_HOLDER, width: size, height: size, borderRadius: size / 2, borderWidth: Math.max(1.5, 2.5 * k) };
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", columnGap: stacked ? 0 : 22 * k }}>
+      <View style={holder}>
+        <Image source={require("../../assets/images/boses-bantay-logo.png")} style={{ width: 52 * k, height: 52 * k }} resizeMode="contain" />
+      </View>
+      {stacked ? null : <View style={{ width: 1, height: 36 * k, backgroundColor: "rgba(255,255,255,0.35)" }} />}
+      <View style={[holder, stacked && { marginLeft: -size * 0.28 }]}>
+        <Image source={require("../../assets/images/barangay-milagrosa-logo.png")} style={{ width: 56 * k, height: 56 * k }} resizeMode="contain" />
+      </View>
+    </View>
+  );
+}
+
+/** Soft light along a flat edge under the header (same glow as the auth sheet edge). */
+export function EdgeGlow() {
+  return (
+    <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 13 }}>
+      {Array.from({ length: 12 }, (_, i) => {
+        const x = (i + 1) / 12;
+        return <View key={i} style={{ height: 1, backgroundColor: `rgba(150,178,255,${(0.3 * x * x).toFixed(3)})` }} />;
+      })}
+      <View style={{ height: 1, backgroundColor: "rgba(205,220,255,0.6)" }} />
+    </View>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Collapsing header. Layout never changes while scrolling (so nothing can
 // jitter): the dark-blue header sits behind a full-height scroll area whose

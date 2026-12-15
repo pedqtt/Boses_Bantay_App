@@ -274,30 +274,33 @@ export function ReportNotifications({ owner, reports, notices = [], loading: rep
     } catch { if (currentOwner.current === action.owner) setStorageError(true); }
     finally { setMarking(false); }
   }
-  const bell = <Pressable accessibilityRole="button" accessibilityLabel={`Notifications${preferences.notificationsEnabled && unread ? `, ${unread} hindi pa nababasa` : ""}`} onPress={() => router.push("/(resident)/notifications")} style={{ width: 48, height: 48, borderRadius: 16, borderWidth: 1, ...headerActionColors.primary, alignItems: "center", justifyContent: "center" }}>
-      <Ionicons name="notifications-outline" size={23} color={colors.primary} />
-      {preferences.notificationsEnabled && unread > 0 && <View style={[s.badge, { height: badgeSize, minWidth: badgeSize, borderRadius: badgeSize / 2 }]}><Text variant="caption" style={s.badgeText}>{unread > 9 ? "9+" : unread}</Text></View>}
+  const bell = <Pressable accessibilityRole="button" accessibilityLabel={`Notifications${preferences.notificationsEnabled && unread ? `, ${unread} hindi pa nababasa` : ""}`} onPress={() => router.push("/(resident)/notifications")} hitSlop={10} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
+      <Ionicons name="notifications-outline" size={26} color="#FFFFFF" />
+      {preferences.notificationsEnabled && unread > 0 && <View pointerEvents="none" style={{ position: "absolute", top: 1, left: 20, minWidth: 22, height: 22, alignItems: "center", justifyContent: "center" }}>
+        <View style={{ minWidth: 22, height: 22, paddingHorizontal: unread > 9 ? 5 : 0, borderRadius: 11, backgroundColor: "#FF4D63", borderWidth: 2, borderColor: "#021C84", alignItems: "center", justifyContent: "center" }}>
+          <Text variant="caption" style={{ color: "#FFFFFF", fontSize: 11, lineHeight: 14, fontWeight: "800", textAlign: "center", includeFontPadding: false, textAlignVertical: "center", fontVariant: ["tabular-nums"] }}>{unread > 9 ? "9+" : unread}</Text>
+        </View>
+      </View>}
     </Pressable>;
   const preview = <View style={s.previewSection}>
-    <View style={s.previewHeading}><Text variant="section" accessibilityRole="header" style={s.previewTitle}>Notifications</Text><Pressable accessibilityRole="button" accessibilityLabel="Buksan lahat ng notifications" onPress={() => router.push("/(resident)/notifications")} style={homeStyles.link}><Text style={homeStyles.linkText}>Tingnan lahat</Text><Ionicons name="chevron-forward" size={14} color={colors.primary} /></Pressable></View>
+    <View style={s.previewHeading}><View style={{ flexShrink: 1, gap: 1 }}><Text accessibilityRole="header" style={s.previewTitle}>Notifications</Text><Text style={{ fontSize: 12, lineHeight: 17, color: "#718096" }}>Mga update sa inyong mga ulat</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Buksan lahat ng notifications" onPress={() => router.push("/(resident)/notifications")} style={homeStyles.link}><Text style={homeStyles.linkText}>Tingnan lahat</Text><Ionicons name="chevron-forward" size={14} color={colors.primary} /></Pressable></View>
     <View style={s.previewCard}>
       {loading ? <View style={s.previewMessage}><ActivityIndicator size="small" color={colors.primary} /><Text style={s.previewText}>Kinukuha ang updates…</Text></View>
         : error ? <Pressable accessibilityRole="button" onPress={refresh} style={s.previewMessage}><Ionicons name="refresh-outline" size={19} color={colors.primary} /><Text style={s.previewText}>Hindi ma-load ang notifications. I-tap para subukan muli.</Text></Pressable>
         : !items.length ? <View style={s.previewMessage}><Ionicons name="notifications-outline" size={20} color="#64748B" /><Text style={s.previewText}>{partial ? "Walang update mula sa mga report na na-load." : "Wala pang notifications."}</Text></View>
-        : items.slice(0, 3).map((item, index) => <Pressable key={`${item.source}:${item.id}`} accessibilityRole="button" accessibilityLabel={`${isUnread(item) ? "Hindi pa nababasa. " : ""}${item.category}, ${item.status}`} onPress={() => { void markRead([item]); if (!sample && !isAnnouncement(item)) router.push({ pathname: "/(resident)/report-detail", params: { id: item.notificationReportId || item.id, source: item.notificationReportSource || item.source } }); else router.push("/(resident)/notifications"); }} style={[s.previewRow, index > 0 && s.previewDivider]}>
+        : items.slice(0, 3).map((item, index) => <Pressable key={`${item.source}:${item.id}`} accessibilityRole="button" accessibilityLabel={`${isUnread(item) ? "Hindi pa nababasa. " : ""}${item.category}, ${item.status}`} onPress={() => { void markRead([item]); if (!sample && !isAnnouncement(item)) router.push({ pathname: "/(resident)/report-detail", params: { id: item.notificationReportId || item.id, source: item.notificationReportSource || item.source } }); else router.push("/(resident)/notifications"); }} style={[s.previewRow, index > 0 && s.previewDivider, isUnread(item) && s.previewRowUnread]}>
+          {isUnread(item) ? <View style={s.previewAccent} /> : null}
           <View style={{ flex: 1, minWidth: 0 }}>
             {isAnnouncement(item) ? <View style={s.alertColumns}>
               <View style={s.alertMain}>
                 <Text numberOfLines={1} style={s.previewSender}>{item.noticeSender}</Text>
-                <Text numberOfLines={2} style={s.previewRowTitle}>{notificationContent(item).title}</Text>
-                <Text numberOfLines={1} style={s.previewText}>{item.noticeMessage}</Text>
+                <Text numberOfLines={2} style={[s.previewRowTitle, isUnread(item) ? s.previewTitleUnread : s.previewTitleRead]}>{notificationContent(item).title}</Text>
               </View>
               <View style={s.alertTagColumn}><AlertLevelBadge level={item.noticeLevel} unread={isUnread(item)} /><Text style={s.alertTagTime}>{inboxDate(item)}</Text></View>
             </View> : <View style={s.alertColumns}>
               <View style={s.alertMain}>
                 <Text numberOfLines={1} style={s.previewSender}>{notificationContent(item).group}{item.referenceNo ? ` · ${item.referenceNo}` : ""}</Text>
-                <Text numberOfLines={2} style={s.previewRowTitle}>{notificationContent(item).title}</Text>
-                <Text numberOfLines={1} style={s.previewText}>{notificationContent(item).body}</Text>
+                <Text numberOfLines={2} style={[s.previewRowTitle, isUnread(item) ? s.previewTitleUnread : s.previewTitleRead]}>{notificationContent(item).title}</Text>
               </View>
               <View style={s.alertTagColumn}><ReportStatusBadge status={item.status} soft compact unread={isUnread(item)} /><Text style={s.alertTagTime}>{inboxDate(item)}</Text></View>
             </View>}
@@ -432,7 +435,7 @@ const s = StyleSheet.create({
   quickFilterText: { fontSize: 13, lineHeight: 19, color: "#64748B", fontWeight: "500" },
   quickFilterTextActive: { color: colors.primary, fontWeight: "600" },
   sortCaption: { flex: 1, textAlign: "right", fontSize: 11, lineHeight: 17, color: "#64748B" },
-  actionLabel: { fontSize: 12, lineHeight: 19, fontWeight: "600", color: "#20304A", marginBottom: 3 },
+  actionLabel: { fontSize: 12, lineHeight: 19, fontWeight: "600", color: "#0B1B4D", marginBottom: 2 },
   reportUpdateCard: { marginTop: 18, marginBottom: 16, borderWidth: 1, borderColor: "#DFE5EE", borderRadius: 16, backgroundColor: "#FFFFFF", overflow: "hidden" },
   reportUpdateHeading: { paddingHorizontal: 16, paddingVertical: 13, backgroundColor: "#F5F7FB", borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "#DFE5EE", fontSize: 14, lineHeight: 21, fontWeight: "600", color: "#20304A" },
   reportUpdateBody: { padding: 16, gap: 12 },
@@ -519,8 +522,8 @@ const s = StyleSheet.create({
   filterSummaryText: { fontSize: 11, lineHeight: 17, color: "#64748B" },
   clearFilters: { flexDirection: "row", alignItems: "center", gap: 3, minHeight: 36 },
   clearFiltersText: { fontSize: 11, lineHeight: 17, color: colors.primary, fontWeight: "600" },
-  previewSection: { marginBottom: 28 }, previewHeading: homeStyles.sectionHeading, previewTitle: homeStyles.sectionTitle, previewCard: { ...homeStyles.card, paddingHorizontal: 16 }, previewRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 14 }, previewDivider: homeStyles.divider, previewIcon: homeStyles.itemIcon, previewRowTitle: { ...homeStyles.itemTitle, fontSize: 15, lineHeight: 21, fontWeight: "600", color: "#20304A", marginBottom: 3 }, previewText: { fontSize: 12, lineHeight: 19, color: "#64748B", flexShrink: 1 }, previewDate: { ...homeStyles.metadata, marginTop: 4 }, previewMessage: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 20 }, previewWarning: { fontSize: 11, lineHeight: 18, color: "#92400E", paddingBottom: 12 },
-  badge: { position: "absolute", top: -4, right: -4, minWidth: 22, height: 22, paddingHorizontal: 5, borderRadius: 11, backgroundColor: "#D92D43", borderWidth: 2, borderColor: "#FFFFFF", alignItems: "center", justifyContent: "center" }, badgeText: { color: "#FFFFFF", fontSize: 10, lineHeight: 14, fontWeight: "700", fontVariant: ["tabular-nums"], includeFontPadding: false },
+  previewSection: { marginBottom: 32 }, previewRowUnread: { marginHorizontal: -16, paddingHorizontal: 16, backgroundColor: "#F3F6FD" }, previewAccent: { position: "absolute", left: 7, top: 16, bottom: 16, width: 2, borderRadius: 1, backgroundColor: "#021C84" }, previewTitleUnread: { fontWeight: "700", color: "#0B1B4D" }, previewTitleRead: { fontWeight: "400", color: "#64748B" }, previewHeading: homeStyles.sectionHeading, previewTitle: homeStyles.sectionTitle, previewCard: { ...homeStyles.card, paddingHorizontal: 16, overflow: "hidden" }, previewRow: { flexDirection: "row", alignItems: "center", gap: 14, paddingVertical: 18 }, previewDivider: homeStyles.divider, previewIcon: homeStyles.itemIcon, previewRowTitle: { ...homeStyles.itemTitle, fontSize: 15, lineHeight: 21, fontWeight: "600", color: "#20304A", marginBottom: 3 }, previewText: { fontSize: 12, lineHeight: 19, color: "#64748B", flexShrink: 1 }, previewDate: { ...homeStyles.metadata, marginTop: 4 }, previewMessage: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 20 }, previewWarning: { fontSize: 11, lineHeight: 18, color: "#92400E", paddingBottom: 12 },
+  badge: { position: "absolute", top: -4, right: -4, minWidth: 22, height: 22, paddingHorizontal: 5, borderRadius: 11, backgroundColor: "#D92D43", borderWidth: 2, borderColor: "#021C84", alignItems: "center", justifyContent: "center" }, badgeText: { color: "#FFFFFF", fontSize: 10, lineHeight: 14, fontWeight: "700", fontVariant: ["tabular-nums"], includeFontPadding: false },
   screen: { flex: 1, backgroundColor: colors.residentBackground }, header: { flexDirection: "row", alignItems: "center", paddingHorizontal: 20, paddingVertical: 12, gap: 12, backgroundColor: "white", borderBottomWidth: 1, borderBottomColor: "#E5E7EB" }, title: { fontSize: 26, lineHeight: 34, fontWeight: "700", color: "#14244B", letterSpacing: -0.5 }, toolbar: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingTop: 10, columnGap: 12, rowGap: 2 }, count: { fontSize: 12, color: "#64748B" }, mark: { flexDirection: "row", gap: 5, minHeight: 44, paddingHorizontal: 8, alignItems: "center", justifyContent: "center" }, markText: { fontSize: 12, color: colors.primary, fontWeight: "600" },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.primary }, empty: { flex: 1, alignItems: "center", justifyContent: "center", padding: 30, gap: 12 }, emptyTitle: { fontSize: 17, fontWeight: "600", color: "#172033" }, emptyText: { fontSize: 13, lineHeight: 21, color: "#64748B", textAlign: "center" }, notice: { color: "#92400E", fontSize: 12, lineHeight: 19, paddingHorizontal: 20, paddingTop: 8 },
 });
