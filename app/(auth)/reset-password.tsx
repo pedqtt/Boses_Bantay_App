@@ -12,6 +12,8 @@ import {
   PASSWORD_REQUIREMENTS_HINT,
   CONFIRM_PASSWORD_HINT,
 } from "@/lib/validation";
+import { AuthDivider } from "@/components/auth/AuthScreenFrame";
+import { useAuthScroll, authContent } from "@/components/auth/AuthScreenFrame";
 import { AuthScreenFrame as ScreenBackground, AuthFormCard, authStyles } from "@/components/auth/AuthScreenFrame";
 import { AuthActionGroup } from "@/components/AuthActionGroup";
 import { colors, fieldBorderColor } from "@/lib/theme";
@@ -33,6 +35,7 @@ import { colors, fieldBorderColor } from "@/lib/theme";
 // what "Ulitin ang password isn't working even though they match" turned
 // out to be - the mismatch was real, just not visible to whoever typed it.
 export default function ResetPasswordScreen() {
+  const authScroll = useAuthScroll();
   const { phone } = useLocalSearchParams<{ phone: string }>();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -71,26 +74,27 @@ export default function ResetPasswordScreen() {
   }
 
   return (
-    <SafeAreaView className="flex-1" edges={["top", "bottom"]} style={{ backgroundColor: "#FFFFFF" }}>
-      <ScreenBackground>
+    <View style={{ flex: 1 }}>
+      <ScreenBackground scrollY={authScroll.scrollY}>
       <View style={{ flex: 1 }}>
 
         {/* Heading as header at top, field group centered in the space
             below it, action cluster as the last item. */}
         {/* Padding via `style`, matching login.tsx: same 72 value on
             every auth screen that has no back button at the top. */}
-        <KeyboardAwareScrollView className="flex-1" keyboardShouldPersistTaps="handled" bottomOffset={24} contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 32 }}>
+        <KeyboardAwareScrollView ref={authScroll.ref} onScroll={authScroll.onScroll} scrollEventThrottle={16} className="flex-1" keyboardShouldPersistTaps="handled" bottomOffset={24} contentContainerStyle={authContent({ flexGrow: 1, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 32 })}>
           <AuthFormCard>
             <View>
-              <Text variant="screenTitle" className="text-[28px] font-semibold text-ink tracking-tight mb-2">
+              <Text variant="screenTitle" className="text-[24px] font-bold text-[#0B1B4D] tracking-tight mb-2">
                 Bagong Password
               </Text>
               <Text className="text-[15px] text-ink-soft leading-7">
                 Maglagay po ng bagong password para sa inyong account.
               </Text>
             </View>
+            <AuthDivider />
 
-            <View className="pt-6">
+            <View>
             <View className="mb-7">
               <Text className="text-[12px] font-semibold text-ink-faint mb-2 uppercase tracking-wider">
                 Bagong Password
@@ -133,7 +137,6 @@ export default function ResetPasswordScreen() {
                     autoCapitalize="none"
                     autoCorrect={false}
                     spellCheck={false}
-                    autoFocus
                     // See the confirm field below for why letterSpacing: 0
                     // is needed on every secureTextEntry input here.
                     style={{ letterSpacing: 0, paddingVertical: 12 }}
@@ -215,7 +218,7 @@ export default function ResetPasswordScreen() {
                 <Pressable
                   onPress={handleReset}
                   disabled={loading || !canSubmit}
-                  className={`rounded-2xl py-4 items-center overflow-hidden ${
+                  className={`rounded-[14px] min-h-[54px] justify-center items-center overflow-hidden ${
                     !canSubmit || loading ? "bg-[#647392]" : "bg-brand active:opacity-95"
                   }`}
                 >
@@ -231,6 +234,6 @@ export default function ResetPasswordScreen() {
         </KeyboardAwareScrollView>
       </View>
       </ScreenBackground>
-    </SafeAreaView>
+    </View>
   );
 }

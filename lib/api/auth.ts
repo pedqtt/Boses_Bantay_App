@@ -56,13 +56,16 @@ export const MOCK_OTP = "123456";
 // Temporary in-memory cache to hold pending registration data during the OTP step
 const pendingRegistrations: Record<
   string,
-  { firstName: string; middleName: string; lastName: string; phone: string; purok: string; password: string }
+  { firstName: string; middleName: string; lastName: string; suffix: string; phone: string; purok: string; password: string }
 > = {};
 
 export function normalizePhone(phone: string) {
   let cleaned = phone.replace(/\D/g, "");
   if (cleaned.startsWith("0")) {
     cleaned = "63" + cleaned.substring(1);
+  } else if (cleaned.length === 10 && cleaned.startsWith("9")) {
+    // App stores just the 10 digits after +63 (e.g. "9171234567").
+    cleaned = "63" + cleaned;
   }
   return cleaned.startsWith("+") ? cleaned : `+${cleaned}`;
 }
@@ -136,6 +139,79 @@ export async function isPhoneRegistered(phone: string): Promise<boolean> {
 //   create unique index if not exists users_mobile_number_key
 //     on public.users (mobile_number);
 
+const OTP_ERRORS: Record<string, string> = {
+  invalid_phone: "Hindi tamang numero ng mobile.",
+  already_registered: "May account na pong naka-rehistro gamit ang numerong ito. Mag-login na lamang po.",
+  cooldown: "Sandali lang po bago humingi muli ng code.",
+  hourly_limit: "Masyadong maraming hiling ng code. Subukan po muli mamaya.",
+  sms_failed: "Hindi naipadala ang SMS. Pakisubukan po muli.",
+  expired: "Nag-expire na ang code. Humingi po ng bagong code.",
+  wrong_code: "Maling code. Pakisubukan po muli.",
+  too_many_attempts: "Masyadong maraming maling subok. Humingi po ng bagong code.",
+};
+
+async function callPhoneOtp(body: Record<string, unknown>) {
+  const { data, error } = await supabase.functions.invoke("phone-otp", { body });
+  // Non-2xx responses come back as error.context (a Response) with our JSON body.
+  if (error) {
+    let payload: any = null;
+    try { payload = await (error as any).context?.json?.(); } catch {}
+    const key = payload?.error as string | undefined;
+    const wait = payload?.retryAfterSec ? ` (${payload.retryAfterSec}s)` : "";
+    throw new Error((key && OTP_ERRORS[key] ? OTP_ERRORS[key] + (key === "cooldown" ? wait : "") : "Hindi makumpleto. Pakisubukan po muli."));
+  }
+  return data as any;
+}
+
+/** Sends a 6-digit code by SMS. Also used for "resend". */
+export async function sendPhoneOtp(normalizedPhone: string): Promise<void> {
+  await callPhoneOtp({ action: "send", phone: normalizedPhone });
+}
+
+async function verifyPhoneCodeOnServer(
+  normalized: string,
+  code: string
+): Promise<{ ok: true; profile: ResidentProfile }> {
+  const pending = pendingRegistrations[normalized];
+  if (!pending) throw new Error("Nawala ang registration. Bumalik po at ulitin ang pagrehistro.");
+
+  // The server checks the code, then creates the account (pending admin approval).
+  await callPhoneOtp({
+    action: "verify",
+    phone: normalized,
+    code,
+    registration: {
+      firstName: pending.firstName,
+      middleName: pending.middleName,
+      lastName: pending.lastName,
+      suffix: pending.suffix,
+      purok: pending.purok,
+      password: pending.password,
+    },
+  });
+
+  const email = `${normalized.replace("+", "")}@mobile.user`;
+  const { data, error } = await supabase.auth.signInWithPassword({ email, password: pending.password });
+  if (error || !data.user) throw new Error("Nagawa ang account pero hindi makapag-login. Subukan pong mag-login.");
+
+  phoneRegisteredCache.set(normalized, true);
+  delete pendingRegistrations[normalized];
+  return {
+    ok: true,
+    profile: {
+      id: data.user.id,
+      firstName: pending.firstName,
+      middleName: pending.middleName,
+      lastName: pending.lastName,
+      fullName: [pending.firstName, pending.middleName, pending.lastName].filter(Boolean).join(" "),
+      phone: normalized,
+      purok: pending.purok,
+      // Same TEMPORARY override as the offline path below until ID review is wired up.
+      barangayIdStatus: "pb_authorized",
+    },
+  };
+}
+
 /**
  * SIGN UP: Stores inputs locally and prepares for OTP verification
  */
@@ -145,6 +221,7 @@ export async function signUpUser(input: {
   firstName: string;
   middleName?: string;
   lastName: string;
+  suffix?: string;
   purok?: string;
 }): Promise<{ ok: true; normalizedPhone: string }> {
   const middleNameError = getMiddleNameError(input.middleName ?? "");
@@ -162,11 +239,15 @@ export async function signUpUser(input: {
     );
   }
 
+  // Real SMS code (server-side). Skipped only when Supabase isn't configured (offline dev).
+  if (isSupabaseConfigured) await sendPhoneOtp(normalized);
+
   // Store user registration inputs temporarily until OTP is entered
   pendingRegistrations[normalized] = {
     firstName: input.firstName.trim(),
     middleName: input.middleName?.trim() ?? "",
     lastName: input.lastName,
+    suffix: input.suffix?.trim() ?? "",
     phone: normalized,
     purok: input.purok ?? "Purok 1",
     password: input.password,
@@ -204,6 +285,11 @@ export async function verifyPhoneCode(
 ): Promise<{ ok: true; profile: ResidentProfile }> {
   const normalized = normalizePhone(phone);
 
+  if (isSupabaseConfigured) {
+    return verifyPhoneCodeOnServer(normalized, code);
+  }
+
+  // Offline dev only below: mock code, no backend.
   // 1. Check hardcoded mock OTP
   if (code !== MOCK_OTP) {
     throw new Error("Invalid verification code. Please use 123456.");
@@ -214,6 +300,7 @@ export async function verifyPhoneCode(
     firstName: "Juan",
     middleName: "",
     lastName: "Dela Cruz",
+    suffix: "",
     phone: normalized,
     purok: "Purok 1",
     password: "Password123!",
@@ -284,6 +371,7 @@ export async function verifyPhoneCode(
       first_name: pending.firstName,
       middle_name: pending.middleName || null,
       last_name: pending.lastName,
+      suffix: pending.suffix || null,
       mobile_number: normalized,
       email: fakeEmail,
       address: pending.purok,

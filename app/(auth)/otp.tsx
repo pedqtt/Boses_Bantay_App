@@ -6,14 +6,20 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
 
 // ✅ Import our custom bypass function here
-import { verifyPhoneCode, MOCK_OTP } from "@/lib/api/auth";
+import { verifyPhoneCode, sendPhoneOtp, MOCK_OTP } from "@/lib/api/auth";
+import { isSupabaseConfigured } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth-context";
 import { AuthBackButton as BackButton } from "@/components/auth/AuthScreenFrame";
+import { useShowAuthBack } from "@/lib/auth-back";
+import { AuthDivider } from "@/components/auth/AuthScreenFrame";
+import { useAuthScroll, authContent } from "@/components/auth/AuthScreenFrame";
 import { AuthScreenFrame as ScreenBackground, AuthFormCard, authStyles } from "@/components/auth/AuthScreenFrame";
 import { AuthActionGroup } from "@/components/AuthActionGroup";
 import { colors } from "@/lib/theme";
 
 export default function OtpScreen() {
+  const authScroll = useAuthScroll();
+  useShowAuthBack();
   const { phone, mode } = useLocalSearchParams<{ phone: string; mode: string }>();
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(false);
@@ -71,13 +77,21 @@ export default function OtpScreen() {
   }
 
   async function handleResend() {
-    // Mock resend since we are bypassing real SMS
-    Alert.alert("Naipadala muli", "Gamitin po ang demo code: 123456");
+    if (!isSupabaseConfigured || mode === "reset") {
+      Alert.alert("Naipadala muli", "Gamitin po ang demo code: 123456");
+      return;
+    }
+    try {
+      await sendPhoneOtp(phone);
+      Alert.alert("Naipadala muli", "Nagpadala kami ng bagong code sa inyong numero.");
+    } catch (err: any) {
+      Alert.alert("Hindi naipadala", err.message ?? "Please try again.");
+    }
   }
 
   return (
-    <SafeAreaView className="flex-1" edges={["top", "bottom"]} style={{ backgroundColor: "#FFFFFF" }}>
-      <ScreenBackground>
+    <View style={{ flex: 1 }}>
+      <ScreenBackground scrollY={authScroll.scrollY}>
       <View style={{ flex: 1 }}>
 
         {/* Same structure as the rest of the auth flow, and switched to
@@ -86,14 +100,11 @@ export default function OtpScreen() {
             login/register moved over. */}
         {/* Same 24 top as forgot-password.tsx - both have a back
             button, so they share the smaller top value. */}
-        <KeyboardAwareScrollView className="flex-1" keyboardShouldPersistTaps="handled" bottomOffset={24} contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 32 }}>
+        <KeyboardAwareScrollView ref={authScroll.ref} onScroll={authScroll.onScroll} scrollEventThrottle={16} className="flex-1" keyboardShouldPersistTaps="handled" bottomOffset={24} contentContainerStyle={authContent({ flexGrow: 1, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 32 })}>
           <AuthFormCard>
-            <View className="mb-5 self-start">
-              <BackButton onPress={() => router.back()} />
-            </View>
 
             <View>
-              <Text variant="screenTitle" className="text-[28px] font-semibold text-ink tracking-tight mb-2">
+              <Text variant="screenTitle" className="text-[24px] font-bold text-[#0B1B4D] tracking-tight mb-2">
                 I-verify ang Numero
               </Text>
               <Text className="text-[15px] text-ink-soft leading-7">
@@ -106,8 +117,9 @@ export default function OtpScreen() {
                     : "."}
               </Text>
             </View>
+            <AuthDivider />
 
-            <View className="pt-6">
+            <View>
               <TextInput
                 value={code}
                 onChangeText={(t) => setCode(t.replace(/[^0-9]/g, "").slice(0, 6))}
@@ -115,7 +127,6 @@ export default function OtpScreen() {
                 placeholder="······"
                 placeholderTextColor={colors.outlineFaint}
                 maxLength={6}
-                autoFocus
                 returnKeyType="done"
                 onSubmitEditing={handleVerify}
                 className="text-[32px] font-semibold text-ink text-center"
@@ -136,7 +147,7 @@ export default function OtpScreen() {
                 <Pressable
                   onPress={handleVerify}
                   disabled={loading}
-                  className={`rounded-2xl py-4 items-center overflow-hidden ${loading ? "bg-[#647392]" : "bg-brand active:opacity-95"}`}
+                  className={`rounded-[14px] min-h-[54px] justify-center items-center overflow-hidden ${loading ? "bg-[#647392]" : "bg-brand active:opacity-95"}`}
                 >
                   {loading ? (
                     <ActivityIndicator color="white" />
@@ -150,6 +161,6 @@ export default function OtpScreen() {
         </KeyboardAwareScrollView>
       </View>
       </ScreenBackground>
-    </SafeAreaView>
+    </View>
   );
 }

@@ -1,8 +1,10 @@
 import { Stack } from "expo-router";
+import { AuthChrome } from "@/components/auth/AuthScreenFrame";
 
 export default function AuthLayout() {
   return (
-    <Stack screenOptions={{ headerShown: false }}>
+    <AuthChrome>
+    <Stack screenOptions={{ headerShown: false, animation: "fade", animationDuration: 180, contentStyle: { backgroundColor: "transparent" } }}>
       <Stack.Screen name="login" />
       <Stack.Screen name="register" />
       <Stack.Screen name="otp" />
@@ -11,5 +13,6 @@ export default function AuthLayout() {
       <Stack.Screen name="upload-id" />
       <Stack.Screen name="pending" />
     </Stack>
+    </AuthChrome>
   );
 }

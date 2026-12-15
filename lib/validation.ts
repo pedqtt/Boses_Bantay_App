@@ -22,21 +22,25 @@
  * where a 12th+ digit is visible before being corrected away.
  */
 export function normalizePhoneDigits(input: string): string {
-  const digits = input.replace(/\D/g, "");
-  return digits.slice(0, 11);
+  let digits = input.replace(/\D/g, "");
+  // "+63" is shown on screen, so a typed/pasted leading "0" or "63" is
+  // dropped - only the 10 digits after +63 (e.g. "9171234567") are kept.
+  if (digits.startsWith("63") && digits.length > 10) digits = digits.slice(2);
+  if (digits.startsWith("0")) digits = digits.slice(1);
+  return digits.slice(0, 10);
 }
 
 /** 0917 123 4567 - grouped 4-3-4, the same shape people already read a PH
  *  mobile number in out loud (area/network code, then the rest). */
 export function formatPhoneDisplay(digits: string): string {
-  const parts = [digits.slice(0, 4), digits.slice(4, 7), digits.slice(7, 11)].filter(Boolean);
+  const parts = [digits.slice(0, 3), digits.slice(3, 6), digits.slice(6, 10)].filter(Boolean);
   return parts.join(" ");
 }
 
 /** Always-visible guide under the mobile number field, same idea as
  *  PASSWORD_REQUIREMENTS_HINT - shown before any error, not only after. */
 export const PHONE_REQUIREMENTS_HINT =
-  "11 na numero, magsimula sa 09 (hal. 0917 123 4567). Isang account lang bawat numero.";
+  "10 digits, magsimula sa 9 (hal. 917 123 4567).";
 
 /** Login's version of the phone guide - a resident logging in already
  *  knows their own number, so this points back to "the one you signed up
@@ -45,7 +49,7 @@ export const PHONE_REQUIREMENTS_HINT =
  *  time). Kept short and in the same polite "po" register as the rest of
  *  the app's copy. */
 export const PHONE_FORMAT_HINT =
-  "Ang numero po na ginamit ninyo noong nagparehistro (hal. 0917 123 4567).";
+  "Ang numero po na ginamit ninyo noong nagparehistro (hal. 917 123 4567).";
 
 /** Shown under login's password field - not requirements (login doesn't
  *  enforce password strength, only that something was typed), just a
@@ -65,18 +69,18 @@ export function toLocalPhoneDigits(raw: string | undefined | null): string {
   if (!raw) return "";
   const digits = raw.replace(/\D/g, "");
   if (digits.startsWith("63") && digits.length === 12) {
-    return "0" + digits.slice(2);
+    return digits.slice(2);
   }
-  return digits.slice(0, 11);
+  return normalizePhoneDigits(digits);
 }
 
 export function getPhoneError(digits: string): string | null {
   if (!digits) return "Kailangan ang mobile number.";
-  if (digits.length < 11) {
-    return "Kulang ang numero. Dapat 11 digits, magsimula sa 0 (hal. 09171234567).";
+  if (digits.length < 10) {
+    return "Kulang ang numero. Dapat 10 digits pagkatapos ng +63 (hal. 917 123 4567).";
   }
-  if (!digits.startsWith("09")) {
-    return "Dapat magsimula sa 09 ang numero (hal. 0917 123 4567).";
+  if (!digits.startsWith("9")) {
+    return "Dapat magsimula sa 9 ang numero (hal. 917 123 4567).";
   }
   return null;
 }
@@ -86,7 +90,7 @@ const MIN_PASSWORD_LENGTH = 8;
 /** Shown under the password field at signup so the requirement is visible
  *  before a resident gets the error, not just after. */
 export const PASSWORD_REQUIREMENTS_HINT =
-  `Hindi bababa sa ${MIN_PASSWORD_LENGTH} na karakter, may isang malaking letra (A-Z) at isang numero (0-9).`;
+  `Hindi bababa sa ${MIN_PASSWORD_LENGTH} karakter, may malaking letra at numero.`;
 
 // Applies at signup - a new password has to actually meet a minimum bar:
 // length, at least one uppercase letter, and at least one digit. Checked in
@@ -141,9 +145,9 @@ const NAME_PATTERN = /^[A-Za-zÀ-ÖØ-öø-ÿ.'\- ]+$/;
 // One shared line under the Pangalan/Apelyido row, not repeated per field  -
 // the two sit side by side and the rule is identical for both, so saying it
 // twice in a row only added clutter without adding information.
-export const NAME_REQUIREMENTS_HINT = "Titik lang, walang numero o simbolo.";
+export const NAME_REQUIREMENTS_HINT = "Titik lang.";
 export const ADDRESS_REQUIREMENTS_HINT =
-  "Buong address - Purok, Kalye, atbp. (hal. Purok 3, Kalye Mabini).";
+  "Purok at kalye.";
 
 // fieldLabel only names the field for the "required" message ("Kailangan
 // ang pangalan.") so that one reads as a complete sentence, same as every
@@ -219,6 +223,15 @@ export function getAddressError(value: string): string | null {
 }
 
 /** Middle name is optional; initials and compound names are accepted. */
+/** Optional name suffix: Jr., Sr., II, III... */
+export function getSuffixError(value: string): string | null {
+  const s = value.trim();
+  if (!s) return null;
+  if (s.length > 10) return "Hanggang 10 character lamang po.";
+  if (!/^[\p{L}.]+$/u.test(s)) return "Jr., Sr., II, III lamang po.";
+  return null;
+}
+
 export function getMiddleNameError(value: string): string | null {
   const name = value.trim();
   if (!name) return null;

@@ -1,20 +1,19 @@
 import { Text, TextInput } from "@/components/AppText";
-import { forwardRef, useState } from "react";
+import { forwardRef, useRef, useState } from "react";
 import { View, type ReturnKeyTypeOptions } from "react-native";
 import { normalizePhoneDigits, formatPhoneDisplay } from "@/lib/validation";
 import { colors, fieldBorderColor } from "@/lib/theme";
 
-// "0917 123 4567" - the longest the formatted display can ever be (11
+// "917 123 4567" - the longest the formatted display can ever be (11
 // digits + 2 grouping spaces). Passed to TextInput's own maxLength as a
 // hard, native-level ceiling - belt-and-suspenders alongside
 // normalizePhoneDigits capping the stored value, so there's no frame where
 // a 12th digit is visible before the state-driven cap corrects it away.
-const MAX_FORMATTED_LENGTH = 13;
 
 type PhoneInputProps = {
   appearance?: "line" | "boxed";
   label: string;
-  /** The 11-digit local number, leading "0" included (e.g. "09171234567"). */
+  /** The 10 digits after +63, no leading "0" (e.g. "9171234567"). */
   digits: string;
   onChangeDigits: (digits: string) => void;
   onFocus?: (e: any) => void;
@@ -83,7 +82,6 @@ export const PhoneInput = forwardRef<TextInput, PhoneInputProps>(function PhoneI
 ) {
   const formatted = formatPhoneDisplay(digits);
   const boxed = appearance === "boxed";
-  const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   // Tracks focus purely for the border color - a focused-but-not-yet-wrong
   // field should look distinct from both its resting state and an error,
   // so a resident scanning a long form (register.tsx) always knows which
@@ -91,14 +89,17 @@ export const PhoneInput = forwardRef<TextInput, PhoneInputProps>(function PhoneI
   // highlights the active input.
   const [focused, setFocused] = useState(false);
 
-  function handleChangeText(t: string) {
-    const nextDigits = normalizePhoneDigits(t);
-    const nextFormatted = formatPhoneDisplay(nextDigits);
-    onChangeDigits(nextDigits);
-    // Pin the cursor to the end of what the field will render next, not
-    // wherever RN would otherwise leave it after the text underneath it
-    // changed length.
-    setSelection({ start: nextFormatted.length, end: nextFormatted.length });
+  // Own handle to the native input, merged with the forwarded ref.
+  const inputRef = useRef<TextInput | null>(null);
+  function setRefs(node: TextInput | null) {
+    inputRef.current = node;
+    if (typeof ref === "function") ref(node);
+    else if (ref) (ref as { current: TextInput | null }).current = node;
+  }
+
+  function handleChangeText(raw: string) {
+    const nextDigits = normalizePhoneDigits(raw);
+    if (nextDigits !== digits) onChangeDigits(nextDigits);
   }
 
   return (
@@ -116,9 +117,12 @@ export const PhoneInput = forwardRef<TextInput, PhoneInputProps>(function PhoneI
             register.tsx's Field component for why flex-1 shouldn't sit
             directly on the TextInput. */}
         <View style={{ flex: 1 }}>
+          {/* Plain digits, no re-grouping: the text on screen is exactly what is stored,
+              so a rejected key (leading 0, 11th digit) is simply reverted by the controlled
+              value, with nothing to fall out of step. */}
           <TextInput
-            ref={ref}
-            value={formatted}
+            ref={setRefs}
+            value={digits}
             onChangeText={handleChangeText}
             onFocus={(e) => {
               setFocused(true);
@@ -128,25 +132,16 @@ export const PhoneInput = forwardRef<TextInput, PhoneInputProps>(function PhoneI
               setFocused(false);
               onBlur?.();
             }}
-            selection={selection}
-            onSelectionChange={() => {
-              // Once RN reports the cursor is where we told it to be, stop
-              // forcing it - lets a resident still tap into the middle of
-              // the field (e.g. to select-all and retype) without the next
-              // render yanking the cursor back to our pinned position.
-              setSelection(undefined);
-            }}
-            placeholder="0917 123 4567"
+            placeholder="9XX XXX XXXX"
             placeholderTextColor={colors.outline}
             keyboardType="number-pad"
-            maxLength={MAX_FORMATTED_LENGTH}
+            // Full: the keyboard cannot add an 11th digit. Otherwise room to paste a whole
+            // number with its 0 or +63, which is trimmed to 10 digits.
+            maxLength={digits.length >= 10 ? 10 : 14}
             autoFocus={autoFocus}
             returnKeyType={returnKeyType}
             onSubmitEditing={onSubmitEditing}
             blurOnSubmit={blurOnSubmit ?? !onSubmitEditing}
-            // Explicit so the grouped number ("0917 123 4567") always
-            // renders at normal spacing, matching every other input in
-            // the auth screens rather than inheriting anything.
             style={{ letterSpacing: 0, paddingVertical: boxed ? 12 : undefined }}
             className={boxed ? "text-[16px] text-ink" : "text-[19px] text-ink"}
           />

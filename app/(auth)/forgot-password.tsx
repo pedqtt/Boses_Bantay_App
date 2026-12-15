@@ -5,10 +5,14 @@ import { View, ActivityIndicator, Pressable } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { isPhoneRegistered, normalizePhone } from "@/lib/api/auth";
-import { getPhoneError, PHONE_FORMAT_HINT } from "@/lib/validation";
+import { getPhoneError } from "@/lib/validation";
 import { PhoneInput } from "@/components/PhoneInput";
 import { AuthBackButton as BackButton } from "@/components/auth/AuthScreenFrame";
+import { useShowAuthBack } from "@/lib/auth-back";
+import { AuthDivider } from "@/components/auth/AuthScreenFrame";
+import { useAuthScroll, authContent, AUTH_SPACER } from "@/components/auth/AuthScreenFrame";
 import { AuthScreenFrame as ScreenBackground, AuthFormCard, authStyles } from "@/components/auth/AuthScreenFrame";
+import { AuthLink } from "@/components/auth/AuthLink";
 import { AuthActionGroup } from "@/components/AuthActionGroup";
 
 /**
@@ -21,6 +25,9 @@ import { AuthActionGroup } from "@/components/AuthActionGroup";
  * nothing.
  */
 export default function ForgotPasswordScreen() {
+  const authScroll = useAuthScroll();
+  useShowAuthBack();
+  const [viewportH, setViewportH] = useState(0);
   const [phone, setPhone] = useState("");
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -55,8 +62,8 @@ export default function ForgotPasswordScreen() {
   }
 
   return (
-    <SafeAreaView className="flex-1" edges={["top", "bottom"]} style={{ backgroundColor: "#FFFFFF" }}>
-      <ScreenBackground>
+    <View style={{ flex: 1 }}>
+      <ScreenBackground scrollY={authScroll.scrollY}>
       <View style={{ flex: 1 }}>
 
         {/* Nav + heading act as the header at top, the field group is
@@ -64,23 +71,20 @@ export default function ForgotPasswordScreen() {
             last item. */}
         {/* 24 top - the back button supplies its own visual offset from
             the edge. */}
-        <KeyboardAwareScrollView className="flex-1" keyboardShouldPersistTaps="handled" bottomOffset={24} contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 32 }}>
-          <AuthFormCard>
-            <View className="mb-5 self-start">
-              <BackButton onPress={() => router.back()} />
-            </View>
+        <KeyboardAwareScrollView ref={authScroll.ref} onScroll={authScroll.onScroll} scrollEventThrottle={16} className="flex-1" keyboardShouldPersistTaps="handled" bottomOffset={24} onLayout={(e) => setViewportH(Math.round(e.nativeEvent.layout.height))} contentContainerStyle={authContent({ minHeight: viewportH > 0 ? viewportH - AUTH_SPACER : undefined, flexGrow: viewportH > 0 ? 0 : 1, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 8 }, 24)}>
+          <AuthFormCard style={{ flex: 1 }}>
 
             <View>
-              <Text variant="screenTitle" className="text-[28px] font-semibold text-ink tracking-tight mb-2">
-                Nakalimutan ang Password
+              <Text variant="screenTitle" className="text-[24px] font-bold text-[#0B1B4D] tracking-tight mb-2">
+                Nakalimutan ang Password?
               </Text>
-              <Text className="text-[15px] text-ink-soft leading-7">
-                Ilagay ang numero ng mobile na ginamit ninyo noong nagparehistro. Magpapadala
-                kami ng verification code para makapag-set ng bagong password.
+              <Text className="text-[14px] text-[#6B7893] leading-5">
+                Padadalhan namin kayo ng code para makapag-set ng bagong password.
               </Text>
             </View>
+            <AuthDivider />
 
-            <View className="pt-6">
+            <View>
               <PhoneInput appearance="boxed"
                 label="Numero ng Mobile"
                 digits={phone}
@@ -93,21 +97,21 @@ export default function ForgotPasswordScreen() {
                 returnKeyType="send"
                 onSubmitEditing={handleSendCode}
               />
-              <Text className="text-[13px] text-ink-faint mt-1.5">{PHONE_FORMAT_HINT}</Text>
             </View>
 
-            <View className="mt-2" style={{ paddingBottom: 0 }}>
+            <View style={{ marginTop: "auto", paddingTop: 28 }}>
               <AuthActionGroup
                 secondary={
-                  <Pressable onPress={() => router.replace("/(auth)/login")} hitSlop={8}>
-                    <Text className="text-brand text-[16px] font-medium">Bumalik sa Login</Text>
-                  </Pressable>
+                  <View className="flex-row flex-wrap justify-center items-center" style={{ columnGap: 12, rowGap: 10, paddingVertical: 2 }}>
+                    <Text variant="secondary" style={{ color: "#52617A" }}>Naalala na ang password?</Text>
+                    <AuthLink label="Mag-login" onPress={() => router.replace("/(auth)/login")} />
+                  </View>
                 }
               >
                 <Pressable
                   onPress={handleSendCode}
                   disabled={checking}
-                  className={`rounded-2xl py-4 items-center overflow-hidden ${checking ? "bg-[#647392]" : "bg-brand active:opacity-95"}`}
+                  className={`rounded-[14px] min-h-[54px] justify-center items-center overflow-hidden ${checking ? "bg-[#647392]" : "bg-brand active:opacity-95"}`}
                 >
                   {checking ? (
                     <ActivityIndicator color="white" />
@@ -121,6 +125,6 @@ export default function ForgotPasswordScreen() {
         </KeyboardAwareScrollView>
       </View>
       </ScreenBackground>
-    </SafeAreaView>
+    </View>
   );
 }

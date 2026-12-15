@@ -13,6 +13,7 @@ import {
   getNewPasswordError,
   getNameError,
   getMiddleNameError,
+  getSuffixError,
   getAddressError,
   PASSWORD_REQUIREMENTS_HINT,
   PHONE_REQUIREMENTS_HINT,
@@ -21,15 +22,22 @@ import {
 } from "@/lib/validation";
 import { PhoneInput } from "@/components/PhoneInput";
 import { AuthBackButton as BackButton } from "@/components/auth/AuthScreenFrame";
+import { useShowAuthBack } from "@/lib/auth-back";
+import { AuthDivider } from "@/components/auth/AuthScreenFrame";
+import { useAuthScroll, authContent, AuthScrollView } from "@/components/auth/AuthScreenFrame";
 import { AuthScreenFrame as ScreenBackground, AuthFormCard, authStyles } from "@/components/auth/AuthScreenFrame";
 import { AuthActionGroup } from "@/components/AuthActionGroup";
 import { FormField as Field } from "@/components/FormField";
 import { colors } from "@/lib/theme";
 
 export default function RegisterScreen() {
+  const authScroll = useAuthScroll();
+  useShowAuthBack();
   const [firstName, setFirstName] = useState("");
   const [middleName, setMiddleName] = useState("");
   const [middleNameError, setMiddleNameError] = useState<string | null>(null);
+  const [suffix, setSuffix] = useState("");
+  const [suffixError, setSuffixError] = useState<string | null>(null);
   const [lastName, setLastName] = useState("");
   const [purok, setPurok] = useState("");
   // 11 raw digits, leading "0" included (e.g. "09171234567"). See components/PhoneInput.tsx.
@@ -126,6 +134,7 @@ export default function RegisterScreen() {
   // phone, then Password, which submits. Each ref is only used to call
   // .focus() on the next field; it never reads state.
   const middleNameRef = useRef<TextInput>(null);
+  const suffixRef = useRef<TextInput>(null);
   const lastNameRef = useRef<TextInput>(null);
   const addressRef = useRef<TextInput>(null);
   const phoneRef = useRef<TextInput>(null);
@@ -152,6 +161,7 @@ export default function RegisterScreen() {
   const canSubmit =
     !getNameError(firstName, "pangalan") &&
     !getMiddleNameError(middleName) &&
+    !getSuffixError(suffix) &&
     !getNameError(lastName, "apelyido") &&
     !getAddressError(purok) &&
     !getPhoneError(phone) &&
@@ -168,6 +178,8 @@ export default function RegisterScreen() {
     const nextFirstNameError = getNameError(firstName, "pangalan");
     const nextMiddleNameError = getMiddleNameError(middleName);
     setMiddleNameError(nextMiddleNameError);
+    const nextSuffixError = getSuffixError(suffix);
+    setSuffixError(nextSuffixError);
     const nextLastNameError = getNameError(lastName, "apelyido");
     const nextAddressError = getAddressError(purok);
     // Computed straight from the raw checks here, not the touched-gated
@@ -186,6 +198,7 @@ export default function RegisterScreen() {
     if (
       nextFirstNameError ||
       nextMiddleNameError ||
+      nextSuffixError ||
       nextLastNameError ||
       nextAddressError ||
       nextPhoneError ||
@@ -218,6 +231,7 @@ export default function RegisterScreen() {
         password: password.trim(),
         firstName: firstName.trim(),
         middleName: middleName.trim(),
+        suffix: suffix.trim(),
         lastName: lastName.trim(),
         purok: purok.trim(),
       });
@@ -234,8 +248,8 @@ export default function RegisterScreen() {
   }
 
   return (
-    <SafeAreaView className="flex-1" edges={["top", "bottom"]} style={{ backgroundColor: "#FFFFFF" }}>
-      <ScreenBackground>
+    <View style={{ flex: 1 }}>
+      <ScreenBackground scrollY={authScroll.scrollY}>
       <View style={{ flex: 1 }}>
         {/* One whole scrollable page - consent, submit, and the "already
             have an account" link are inside the scroll view as its last
@@ -243,24 +257,20 @@ export default function RegisterScreen() {
             page reads as one page rather than "a page plus a stuck-on
             bottom bar." Plain ScrollView, no auto-scroll-to-field - see the
             comment above `spacerStyle` for why. */}
-        <ScrollView
+        <AuthScrollView ref={authScroll.ref} onScroll={authScroll.onScroll} scrollEventThrottle={16}
           style={{ flex: 1 }}
-          className="px-5"
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={{ paddingTop: 24, paddingBottom: 32 }}
+          contentContainerStyle={authContent({ paddingHorizontal: 20, paddingTop: 24, paddingBottom: 32 })}
         >
           <AuthFormCard>
-          <View className="mb-5 self-start">
-            <BackButton onPress={() => router.back()} />
-          </View>
 
           {/* Heading cluster: title + the "this must be truthful" note
               belong together as one block, separated from the fields
               below by a single larger gap rather than each carrying its
               own margin. */}
-          <View className="mb-6">
-            <Text variant="screenTitle" className="text-[28px] font-semibold text-ink tracking-tight mb-2">
+          <View>
+            <Text variant="screenTitle" className="text-[24px] font-bold text-[#0B1B4D] tracking-tight mb-2">
               Gumawa ng Account
             </Text>
             {/* Sets the expectation once, up top, instead of only implying it
@@ -268,11 +278,11 @@ export default function RegisterScreen() {
                 obviously-wrong input, but a resident should also know
                 up front that what they enter here has to be their real,
                 accurate information, not just correctly-shaped text. */}
-            <Text className="text-[15px] text-ink-soft leading-7">
-              Siguraduhing totoo at tama ang impormasyong ilalagay dito - ito ang
-              gagamitin ng Barangay upang kumpirmahin ang inyong pagkakakilanlan.
+            <Text className="text-[14px] text-[#6B7893] leading-5">
+              Ilagay ang tamang impormasyon para ma-verify ng Barangay.
             </Text>
           </View>
+          <AuthDivider />
 
           {/* Errors are live and persistent, not cleared just because the
               resident started typing again: once a field has been checked
@@ -291,7 +301,6 @@ export default function RegisterScreen() {
               }}
               onBlur={() => setFirstNameError(getNameError(firstName, "pangalan"))}
               placeholder="Juan"
-              autoFocus
               error={firstNameError}
               wrapperClassName="mb-1.5"
               returnKeyType="next"
@@ -310,7 +319,6 @@ export default function RegisterScreen() {
               autoCapitalize="words"
               maxLength={100}
               error={middleNameError}
-              hint="Iwanang blangko kung walang middle name."
               wrapperClassName="mb-1.5"
               returnKeyType="next"
               onSubmitEditing={() => lastNameRef.current?.focus()}
@@ -328,10 +336,27 @@ export default function RegisterScreen() {
               error={lastNameError}
               wrapperClassName="mb-1.5"
               returnKeyType="next"
+              onSubmitEditing={() => suffixRef.current?.focus()}
+            />
+            <Field appearance="boxed"
+              ref={suffixRef}
+              label="Suffix (opsyonal)"
+              value={suffix}
+              onChangeText={(text) => {
+                setSuffix(text);
+                if (suffixError) setSuffixError(getSuffixError(text));
+              }}
+              onBlur={() => setSuffixError(getSuffixError(suffix))}
+              placeholder="Jr., Sr., III"
+              autoCapitalize="words"
+              maxLength={10}
+              error={suffixError}
+              wrapperClassName="mb-1.5"
+              returnKeyType="next"
               onSubmitEditing={() => addressRef.current?.focus()}
             />
           </View>
-          <Text className="text-[13px] text-ink-faint mb-7">{NAME_REQUIREMENTS_HINT}</Text>
+          <View className="mb-5" />
           <Field appearance="boxed"
             ref={addressRef}
             label="Address"
@@ -343,11 +368,10 @@ export default function RegisterScreen() {
             onBlur={() => setAddressError(getAddressError(purok))}
             placeholder="Purok 3, Kalye Mabini"
             error={addressError}
-            hint={ADDRESS_REQUIREMENTS_HINT}
             returnKeyType="next"
             onSubmitEditing={() => phoneRef.current?.focus()}
           />
-          <View className="mb-8">
+          <View className="mb-5">
             <PhoneInput appearance="boxed"
               ref={phoneRef}
               label="Numero ng Mobile"
@@ -397,11 +421,11 @@ export default function RegisterScreen() {
               Still the wider mt-6/mb-8 spacing from the "too high" fix -
               that part of the feedback still applies now that this is
               back inside the scroll body. */}
-          <View className="h-px bg-gray-200 mt-6 mb-8" />
+          <AuthDivider />
 
           {/* Same pattern as verify-id.tsx: only the checkbox icon is the tap
               target, the label text is a plain sibling, Tagalog-only. */}
-          <View className="flex-row items-start mb-8">
+          <View className="flex-row items-start mb-6">
             <Pressable
               onPress={() => setConsentGiven((v) => !v)}
               accessibilityRole="checkbox"
@@ -418,9 +442,8 @@ export default function RegisterScreen() {
                 color={consentGiven ? colors.primary : colors.outline}
               />
             </Pressable>
-            <Text className="flex-1 text-[15px] text-ink-soft leading-7">
-              Sumasang-ayon ako na gamitin ng Barangay ang aking impormasyon para sa
-              layunin ng pagpaparehistro at pag-verify lamang.
+            <Text className="flex-1 text-[14px] text-ink-soft leading-5">
+              Pumapayag akong gamitin ng Barangay ang aking impormasyon para sa pagpaparehistro at pag-verify.
             </Text>
           </View>
 
@@ -438,7 +461,7 @@ export default function RegisterScreen() {
             <Pressable
               onPress={handleRegister}
               disabled={loading || !canSubmit}
-              className={`rounded-2xl py-4 items-center overflow-hidden ${
+              className={`rounded-[14px] min-h-[54px] justify-center items-center overflow-hidden ${
                 !canSubmit || loading ? "bg-[#647392]" : "bg-brand active:opacity-95"
               }`}
             >
@@ -451,9 +474,9 @@ export default function RegisterScreen() {
           </AuthActionGroup>
           </AuthFormCard>
           <Animated.View style={spacerStyle} />
-        </ScrollView>
+        </AuthScrollView>
       </View>
       </ScreenBackground>
-    </SafeAreaView>
+    </View>
   );
 }

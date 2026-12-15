@@ -44,14 +44,7 @@ export function AuthActionGroup({
 
       {secondary ? (
         <>
-          <View
-            style={{
-              height: 1,
-              backgroundColor: colors.outlineVariant,
-              marginTop: 20,
-              marginBottom: 20,
-            }}
-          />
+          <View style={{ height: 20 }} />
           <View className="items-center">{secondary}</View>
         </>
       ) : null}

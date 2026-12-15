@@ -10,11 +10,14 @@ import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth-context";
 import { Card } from "@/components/Card";
 import { SectionLabel } from "@/components/SectionLabel";
+import { AuthDivider } from "@/components/auth/AuthScreenFrame";
+import { useAuthScroll, authContent } from "@/components/auth/AuthScreenFrame";
 import { AuthScreenFrame as ScreenBackground, AuthFormCard, authStyles } from "@/components/auth/AuthScreenFrame";
 import { PhotoSourceButtons } from "@/components/PhotoSourceButtons";
 import { colors } from "@/lib/theme";
 
 export default function UploadIdScreen() {
+  const authScroll = useAuthScroll();
   const [imageUri, setImageUri] = useState<string | null>(null);
   // Per the barangay's actual verification process: staff cross-check the
   // ID number against their own records, they don't just eyeball the photo.
@@ -135,18 +138,19 @@ export default function UploadIdScreen() {
   // Scrollable form content keeps large accessibility text reachable.
 
   return (
-    <SafeAreaView className="flex-1" edges={["top", "bottom"]} style={{ backgroundColor: "#FFFFFF" }}>
-      <ScreenBackground>
-      <KeyboardAwareScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" bottomOffset={24} contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 32 }}>
-          <Text variant="screenTitle" className="text-[28px] font-semibold text-ink tracking-tight mb-1.5">
+    <View style={{ flex: 1 }}>
+      <ScreenBackground scrollY={authScroll.scrollY}>
+      <KeyboardAwareScrollView ref={authScroll.ref} onScroll={authScroll.onScroll} scrollEventThrottle={16} style={{ flex: 1 }} keyboardShouldPersistTaps="handled" bottomOffset={24} contentContainerStyle={authContent({ flexGrow: 1, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 32 })}>
+          <Text variant="screenTitle" className="text-[24px] font-bold text-[#0B1B4D] tracking-tight mb-1.5">
             I-verify ang Barangay ID
           </Text>
-          <Text className="text-[15px] text-ink-soft mb-8 leading-7">
+          <Text className="text-[15px] text-ink-soft leading-7">
             Bago po kayo makapag-file ng blotter report o reklamo, kailangan muna naming
             i-verify na tunay kayong residente na may Barangay ID. Susuriin ito ng aming
             staff bago aprubahan ang inyong account. Hindi po ito paghingi ng bagong ID,
             para lamang kumpirmahin ang ID na mayroon na kayo.
           </Text>
+          <AuthDivider />
 
           <SectionLabel>Larawan ng Barangay ID</SectionLabel>
           <Card className="p-4 mb-8">
@@ -217,7 +221,7 @@ export default function UploadIdScreen() {
           <Pressable
             onPress={handleSubmit}
             disabled={loading || !canSubmit}
-            className={`rounded-2xl py-4 items-center overflow-hidden ${
+            className={`rounded-[14px] min-h-[54px] justify-center items-center overflow-hidden ${
               !canSubmit || loading ? "bg-[#647392]" : "bg-brand active:opacity-95"
             }`}
           >
@@ -231,6 +235,6 @@ export default function UploadIdScreen() {
           </Pressable>
       </KeyboardAwareScrollView>
       </ScreenBackground>
-    </SafeAreaView>
+    </View>
   );
 }

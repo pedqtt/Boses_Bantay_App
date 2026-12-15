@@ -6,9 +6,11 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth-context";
+import { useAuthScroll, authContent, AuthScrollView } from "@/components/auth/AuthScreenFrame";
 import { AuthScreenFrame as ScreenBackground, AuthFormCard, authStyles } from "@/components/auth/AuthScreenFrame";
 
 export default function PendingScreen() {
+  const authScroll = useAuthScroll();
   const { profile, signOut } = useAuth();
   const [loading, setLoading] = useState(false);
 
@@ -57,13 +59,13 @@ export default function PendingScreen() {
   }
 
   return (
-    <SafeAreaView className="flex-1" edges={["top", "bottom"]} style={{ backgroundColor: "#FFFFFF" }}>
-      <ScreenBackground>
-      <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 20, paddingBottom: 32 }}><AuthFormCard>
+    <View style={{ flex: 1 }}>
+      <ScreenBackground scrollY={authScroll.scrollY}>
+      <AuthScrollView ref={authScroll.ref} onScroll={authScroll.onScroll} scrollEventThrottle={16} contentContainerStyle={authContent({ flexGrow: 1, justifyContent: "center", padding: 20, paddingBottom: 32 })}><AuthFormCard>
       <View style={{ alignItems: "center" }}>
         <View style={authStyles.pendingIcon}><Ionicons name="time-outline" size={30} color="#8A5C12" /></View>
 
-        <Text variant="screenTitle" className="text-[28px] font-semibold text-ink tracking-tight mb-3 text-center">
+        <Text variant="screenTitle" className="text-[24px] font-bold text-[#0B1B4D] tracking-tight mb-3 text-center">
           Sinusuri pa ang Account
         </Text>
 
@@ -79,7 +81,7 @@ export default function PendingScreen() {
         <Pressable
           onPress={handleCheckStatus}
           disabled={loading}
-          className={`w-full rounded-2xl py-4 items-center mb-4 overflow-hidden ${loading ? "bg-[#647392]" : "bg-brand active:opacity-95"}`}
+          className={`w-full rounded-[14px] min-h-[54px] justify-center items-center mb-4 overflow-hidden ${loading ? "bg-[#647392]" : "bg-brand active:opacity-95"}`}
         >
           {loading ? (
             <ActivityIndicator color="white" />
@@ -96,8 +98,8 @@ export default function PendingScreen() {
           </Text>
         </Pressable>
       </View>
-      </AuthFormCard></ScrollView>
+      </AuthFormCard></AuthScrollView>
       </ScreenBackground>
-    </SafeAreaView>
+    </View>
   );
 }

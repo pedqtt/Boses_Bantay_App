@@ -8,12 +8,22 @@ import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { Session } from "@supabase/supabase-js";
 import { AuthProvider, useAuth } from "@/lib/auth-context";
 import { colors } from "@/lib/theme";
+import { useBarsTranslucent } from "@/lib/edge-to-edge";
+import { BrandSplash } from "@/components/BrandSplash";
 // @ts-ignore
 import "../global.css";
 
 function InitialLayout() {
   const [session, setSession] = useState<Session | null>(null);
   const [initialized, setInitialized] = useState(false);
+  // Keep the branded splash on screen long enough for its animation to play,
+  // even when the saved-session check finishes almost instantly.
+  const [splashDone, setSplashDone] = useState(false);
+  const [splashGone, setSplashGone] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSplashDone(true), 1900);
+    return () => clearTimeout(t);
+  }, []);
   const segments = useSegments();
   const router = useRouter();
   const { profile } = useAuth();
@@ -57,29 +67,29 @@ function InitialLayout() {
     }
   }, [session, profile, initialized, segments]);
 
-  if (!initialized) {
-    return (
-      <View className="flex-1 justify-center items-center bg-white">
-        <ActivityIndicator size="large" color={colors.primary} />
-      </View>
-    );
-  }
-
+  // One tree for the whole boot: the app mounts underneath once ready, while
+  // the splash (same instance, so its animation never restarts) fades out.
   return (
-    <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="(auth)" />
-      <Stack.Screen name="(resident)" />
-    </Stack>
+    <View style={{ flex: 1, backgroundColor: "#FFFFFF" }}>
+      {initialized ? (
+        <Stack screenOptions={{ headerShown: false }}>
+          <Stack.Screen name="(auth)" />
+          <Stack.Screen name="(resident)" />
+        </Stack>
+      ) : null}
+      {!splashGone ? <BrandSplash ready={initialized && splashDone} onGone={() => setSplashGone(true)} /> : null}
+    </View>
   );
 }
 
 export default function RootLayout() {
+  const barsTranslucent = useBarsTranslucent();
   return (
     // Wraps the whole app, not just bot.tsx - every screen with a keyboard
     // now goes through react-native-keyboard-controller (KeyboardAware
     // ScrollView, useKeyboardHandler/useKeyboardHeight), which requires
     // exactly one KeyboardProvider instance at the root.
-    <KeyboardProvider>
+    <KeyboardProvider statusBarTranslucent={barsTranslucent} navigationBarTranslucent={barsTranslucent}>
       <AuthProvider>
         <TypographyProvider>
         <StatusBar style="dark" />
