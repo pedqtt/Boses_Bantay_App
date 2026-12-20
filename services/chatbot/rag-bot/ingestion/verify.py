@@ -60,6 +60,7 @@ def numbers_supported(text, section_text):
 
 DAYS = {'monday': 'lunes', 'tuesday': 'martes', 'wednesday': 'miyerkules', 'thursday': 'huwebes',
         'friday': 'biyernes', 'saturday': 'sabado', 'sunday': 'linggo'}
+DEEP_WORDS = {'nararapat', 'kinakailangan', 'maaari', 'sapagkat', 'upang', 'nawa', 'itinakda', 'isinasagawa', 'pagpapatupad', 'kasalukuyan', 'naninirahan', 'salapi', 'halaga', 'tanggapan', 'kawani', 'paglabag', 'karampatang', 'nabanggit', 'pagsusumite', 'itataguyod'}
 ENGLISH_GLUE = {'the', 'and', 'is', 'are', 'of', 'to', 'for', 'with', 'will', 'must', 'should', 'be', 'on', 'at',
                 'from', 'by', 'this', 'that', 'it', 'you', 'your', 'can', 'if', 'or', 'an', 'a', 'in', 'not', 'only'}
 
@@ -84,6 +85,9 @@ def check_tagalog(text, section_text, english_summary=''):
     warnings = []
     if 'linggo' in words and 'sunday' not in section_words and 'linggo' not in section_words:
         warnings.append('Check "linggo": it can mean Sunday or week.')
+    deep = sorted({w for w in words if w in DEEP_WORDS})
+    if deep:
+        warnings.append('Uses formal words (' + ', '.join(deep) + '); consider simpler ones.')
     if words and sum(w in ENGLISH_GLUE for w in words) / len(words) > 0.2:
         warnings.append('Has a lot of English; check it reads as Tagalog.')
     base = len((english_summary or '').split())

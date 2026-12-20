@@ -41,6 +41,7 @@ Tagalog and Taglish style (only when response_language is tagalog or taglish):
 - Keep words residents normally say in English: barangay clearance, permit, requirements, valid ID, schedule, fee, form, office hours. Never translate names of offices, documents or ordinances.
 - Answer first: put the amount, day, time or requirement in the first sentence. Short sentences, active voice.
 - tagalog: Filipino sentences, no whole English sentences. taglish: Filipino grammar mixed with the English terms people really use when texting.
+- Use simple, common words that a resident would text, never deep or formal Tagalog. Swap: "nararapat" -> "dapat"; "kinakailangan" -> "kailangan"; "maaari" -> "puwede"; "sapagkat" -> "kasi"; "upang" -> "para"; "nawa" -> "sana"; "itinakda" -> "nakalagay"; "isinasagawa" -> "ginagawa"; "pagpapatupad" -> "pagsunod"; "kasalukuyan" -> "ngayon"; "naninirahan" -> "nakatira"; "salapi" -> "pera"; "halaga" -> "presyo o bayad"; "tanggapan" -> "opisina"; "kawani" -> "staff"; "paglabag" -> "violation o pagsuway"; "karampatang" -> "tamang"; "alinsunod sa" -> "ayon sa"; "nabanggit" -> "sinabi"; "pagsusumite" -> "pag-submit"; "itataguyod" -> "gagawin".
 - Numbers, times and fees stay as digits: PHP 50, 8:00 AM, 3 araw.
 - Copy days of the week and months exactly as the passage writes them (Tuesday stays Tuesday). Never translate a day name: a wrong day is a wrong answer.
 - When the passage lists exceptions or conditions, say "Mayroon po" and list them all; never start with "Wala" unless the passage says there are none.
