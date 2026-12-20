@@ -52,12 +52,20 @@ async function request(url: string, key: string, path: string, payload: object, 
   } finally { clearTimeout(timer); }
 }
 
-export async function createBotSession(): Promise<string> {
+export async function openBotSession(): Promise<{ sessionId: string; starters: string[] }> {
   const body = await withGatewayRetry((url) => request(url, legacyKey(), "/api/session", {}, 15_000));
   if (typeof body?.session_id !== "string" || !/^[a-f0-9]{32}\.[a-f0-9]{64}$/.test(body.session_id)) {
     throw new Error("Hindi makagawa ng chat session. Subukan muli.");
   }
-  return body.session_id;
+  // Real example questions taken from the published documents. Older servers send none; the app then shows its built-in list.
+  const starters: string[] = Array.isArray(body.starters) ? [...new Set<string>(body.starters.filter(
+    (item: unknown): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 160
+  ))].slice(0, 4) : [];
+  return { sessionId: body.session_id, starters };
+}
+
+export async function createBotSession(): Promise<string> {
+  return (await openBotSession()).sessionId;
 }
 
 export type ChatStreamEvent = { type: "delta"; text: string } | { type: "reset" };

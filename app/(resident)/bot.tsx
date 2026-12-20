@@ -18,7 +18,7 @@ import { useKeyboardHandler } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useFocusEffect, useNavigation } from "expo-router";
 import { Ionicons } from "@/components/AppIcon";
-import { sendBotMessage, createBotSession, CHAT_CATEGORIES, CHAT_GREETING, CHAT_CLOSING, CHAT_CHOICE_LABELS, type ChatMessage } from "@/lib/api/chat";
+import { sendBotMessage, createBotSession, openBotSession, CHAT_CATEGORIES, CHAT_GREETING, CHAT_CLOSING, CHAT_CHOICE_LABELS, type ChatMessage } from "@/lib/api/chat";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { colors } from "@/lib/theme";
 import { ChatResponse } from "@/components/chat/ChatResponse";
@@ -141,7 +141,7 @@ function TypingDots() {
 }
 
 /** Opening screen: the existing greeting and six vertical category options. */
-function ChatEmptyState({ onPickPrompt }: { onPickPrompt: (category: (typeof CHAT_CATEGORIES)[number]) => void }) {
+function ChatEmptyState({ onPickPrompt, starters, onPickStarter }: { onPickPrompt: (category: (typeof CHAT_CATEGORIES)[number]) => void; starters: string[]; onPickStarter: (question: string) => void }) {
   return (
     <View style={{ width: "100%", maxWidth: 560, alignSelf: "center", paddingTop: 24, paddingBottom: 28 }}>
       <Animated.View entering={FadeIn.duration(300)} style={{ alignItems: "center", marginBottom: 16 }}>
@@ -157,6 +157,21 @@ function ChatEmptyState({ onPickPrompt }: { onPickPrompt: (category: (typeof CHA
         {CHAT_CLOSING}
       </Text>
 
+      {starters.length > 0 ? (
+        <View style={{ gap: 12 }}>
+          <Text style={{ fontSize: 12, lineHeight: 18, fontWeight: "600", color: colors.onSurfaceVariant, paddingHorizontal: 2 }}>Mga puwede mong itanong</Text>
+          {starters.map((question, i) => (
+            <Animated.View key={question} entering={FadeInUp.duration(260).delay(80 + i * 32).easing(Easing.out(Easing.cubic))}>
+              <Pressable onPress={() => onPickStarter(question)} accessibilityRole="button" accessibilityLabel={question}
+                className="active:opacity-70"
+                style={{ width: "100%", flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 18, backgroundColor: colors.residentTint, borderWidth: 1, borderColor: colors.residentAccentOutline, paddingVertical: 16, paddingHorizontal: 16 }}>
+                <Text style={{ flex: 1, fontSize: 14, lineHeight: 20, fontWeight: "600", color: colors.onPrimaryContainer }}>{question}</Text>
+                <Ionicons name="chevron-forward" size={16} color={BOT_COLORS.accent} />
+              </Pressable>
+            </Animated.View>
+          ))}
+        </View>
+      ) : (<>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12, paddingHorizontal: 2 }}>
         <Text style={{ fontSize: 12, lineHeight: 18, fontWeight: "600", color: colors.onSurfaceVariant }}>{CHAT_CHOICE_LABELS.categories.taglish}</Text>
         <Text style={{ fontSize: 11, lineHeight: 18, color: colors.onSurfaceFaint }}>{CHAT_CATEGORIES.length} pagpipilian</Text>
@@ -179,6 +194,7 @@ function ChatEmptyState({ onPickPrompt }: { onPickPrompt: (category: (typeof CHA
           </Animated.View>
         ))}
       </View>
+      </>)}
     </View>
   );
 }
@@ -249,6 +265,7 @@ export default function BotScreen() {
     { id: "welcome", from: "bot", text: CHAT_GREETING },
   ]);
   const sessionRef = useRef<string | null>(null);
+  const [starters, setStarters] = useState<string[]>([]);
   const requestBusyRef = useRef(false);
   const generationRef = useRef(0);
   const [input, setInput] = useState("");
@@ -259,6 +276,20 @@ export default function BotScreen() {
   const scrollRef = useRef<ScrollViewInstance>(null);
   const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; generationRef.current += 1; }; }, []);
+
+  // Open the chat session early so the empty screen can suggest real questions from the published documents.
+  // Any failure is silent: the built-in category list stays as the fallback.
+  function loadStarters() {
+    const generation = generationRef.current;
+    setStarters([]);
+    if (sessionRef.current) return;
+    openBotSession().then(({ sessionId, starters: items }) => {
+      if (!mountedRef.current || generation !== generationRef.current || sessionRef.current) return;
+      sessionRef.current = sessionId;
+      setStarters(items);
+    }).catch(() => {});
+  }
+  useEffect(() => { loadStarters(); }, []);
 
   // REDESIGNED — every earlier version of this (three of them: a fixed
   // insets formula, then a measure-on-show correction, then a measure-and-
@@ -320,6 +351,7 @@ export default function BotScreen() {
     generationRef.current += 1;
     sessionRef.current = null;
     requestBusyRef.current = false;
+    loadStarters();
     setMessages([
       { id: "welcome", from: "bot", text: CHAT_GREETING },
     ]);
@@ -433,7 +465,7 @@ export default function BotScreen() {
             onContentSizeChange={() => { if (busy) scrollRef.current?.scrollToEnd({ animated: true }); }}
           >
             {isEmpty ? (
-              <ChatEmptyState onPickPrompt={(category) => handleSend(category.label)} />
+              <ChatEmptyState onPickPrompt={(category) => handleSend(category.label)} starters={starters} onPickStarter={(question) => handleSend(question)} />
             ) : (
               <View className="pt-6 pb-8" style={{ gap: 28 }}>
                 {messages.map((m) =>
