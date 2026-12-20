@@ -29,6 +29,9 @@ def retrieve_v2(question, database, models, top_k, threshold, embed_cache=None, 
             continue
         header = row.get('context_header') or row.get('heading') or ''
         text = re.sub(r'\s+', ' ', (header + '\n' + content) if header else content).strip()[:2500]
+        tagalog = re.sub(r'\s+', ' ', str(row.get('summary_tl') or '')).strip()
+        if tagalog:  # staff-approved Tagalog wording of this same section
+            text = text[:2500 - len(tagalog) - 40] + '\nApproved Tagalog wording: ' + tagalog
         page = row.get('page_start')
         passages.append(Passage(len(passages) + 1, text, row.get('document_title') or 'Barangay document',
                                 page if isinstance(page, int) and page >= 1 else None, similarity, f"sec-{row['section_id']}"))

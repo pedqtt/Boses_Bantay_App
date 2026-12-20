@@ -65,6 +65,7 @@ def index_document(database, models, filename, data, title=None, doc_type=None, 
         built.warnings.append(f'Original file was not stored ({type(error).__name__}).')
 
     section_rows, texts, meta, cards, cards_expected = [], [], [], [], 0
+    tl_warnings = {}
     total = len(built.sections)
     for position, s in enumerate(built.sections):
         note('enrich', 10 + int(60 * position / total))
@@ -87,6 +88,11 @@ def index_document(database, models, filename, data, title=None, doc_type=None, 
         if e.get('summary'):
             texts.append(e['summary'])
             meta.append((sid, 'summary', None, s['search_weight']))
+        if e.get('summary_tl'):  # approved together with the version; staff see and can edit it in the review screen
+            texts.append(e['summary_tl'])
+            meta.append((sid, 'summary', 'tl', s['search_weight']))
+        if e.get('tl_warnings'):
+            tl_warnings[sid] = e['tl_warnings']
         for q in e.get('questions', []):
             texts.append(q['text'])
             meta.append((sid, 'question', LANG.get(q.get('language')), s['search_weight']))
@@ -110,7 +116,8 @@ def index_document(database, models, filename, data, title=None, doc_type=None, 
     questioned = {sid for sid, kind, _, _ in meta if kind == 'question'}
     body = [r for r in section_rows if not r['is_boilerplate']]
     health = round(sum(r['id'] in questioned for r in body) / len(body), 2) if (body and enrich) else None
-    database.table('kb_document_versions').update({'status': 'ready', 'health_score': health}).eq('id', version_id).execute()
+    database.table('kb_document_versions').update({'status': 'ready', 'health_score': health,
+                                                 'parse_report': {'warnings': built.warnings, 'tagalog': tl_warnings}}).eq('id', version_id).execute()
     note('done', 100)
     return {'document_id': doc_id, 'version_id': version_id, 'version_no': version_no, 'title': built.title, 'is_sample': built.is_sample,
             'sections': len(section_rows), 'search_units': len(unit_rows), 'draft_cards': len(cards), 'health_score': health,

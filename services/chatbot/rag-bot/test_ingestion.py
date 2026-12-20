@@ -77,3 +77,15 @@ class VerifyTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TagalogCheckTests(unittest.TestCase):
+    def test_wrong_days_and_numbers_are_dropped_and_odd_wording_is_flagged(self):
+        from ingestion.verify import check_tagalog
+        section = 'Biodegradable waste is collected every Tuesday at 7:00 AM. The fee is PHP 50.'
+        self.assertEqual(check_tagalog('Tuwing Martes po kinokolekta ang nabubulok, 7:00 AM.', section), ('Tuwing Martes po kinokolekta ang nabubulok, 7:00 AM.', []))
+        self.assertEqual(check_tagalog('Tuwing Lunes po kinokolekta.', section)[0], '')
+        self.assertEqual(check_tagalog('PHP 60 po ang bayad.', section)[0], '')
+        self.assertTrue(check_tagalog('The fee is for the collection and it is on Tuesday.', section)[1])
+        self.assertTrue(check_tagalog('Isang linggo po ang processing.', section)[1])
+

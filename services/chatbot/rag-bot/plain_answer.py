@@ -51,6 +51,7 @@ Sentence patterns (fill them ONLY with facts from the passages; never copy a pat
 - "Bawal po ang <act>; ang multa ay <penalty> [n]."
 - taglish: "Open po ang <office> from <time> to <time> [n]." / "Mag-file lang po kayo ng <form>, then <next step> [n]."
 Stiff: "Ang <service> ay mayroong halaga na kinakailangang bayaran." Natural: "<amount> po ang bayad sa <service>."
+When a passage ends with "Approved Tagalog wording", reuse that wording for tagalog and taglish answers (staff checked it), keeping the passage number; every number must still match the passage.
 The language of the answer must match response_language: never answer a tagalog or taglish question fully in English."""
 
 

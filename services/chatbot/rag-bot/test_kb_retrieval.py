@@ -78,6 +78,13 @@ class KbRetrievalTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {'BB_SMART_SUGGESTIONS': '0'}):
             self.assertEqual(kb_retrieval.starters('english', db), [])
 
+    def test_approved_tagalog_wording_rides_along_with_its_section(self):
+        db = FakeDb([{'section_id': 'abc', 'document_title': 'D', 'heading': 'Fees', 'context_header': 'D > Fees', 'content': 'Clearance fee is PHP 50.',
+                      'page_start': 1, 'best_similarity': 0.9, 'summary_tl': 'PHP 50 po ang bayad sa barangay clearance.'}])
+        passage = kb_retrieval.retrieve_v2('Magkano ang clearance?', db, models(), 4, 0.2, log=False)[0]
+        self.assertTrue(passage.content.endswith('Approved Tagalog wording: PHP 50 po ang bayad sa barangay clearance.'))
+        self.assertIn('Clearance fee is PHP 50.', passage.content)
+
     def test_default_index_format_is_v2(self):
         self.assertEqual(config.INDEX_FORMAT, 'v2')  # v1 stays available as INDEX_FORMAT=v1
 

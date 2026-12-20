@@ -56,3 +56,37 @@ def numbers_supported(text, section_text):
     """True when every number in `text` also appears in the section (stops the AI inventing or garbling figures)."""
     section = norm(section_text)
     return all(re.search(r'(?<!\d)' + n + r'(?!\d)', section) for n in re.findall(r'\d+', text or ''))
+
+
+DAYS = {'monday': 'lunes', 'tuesday': 'martes', 'wednesday': 'miyerkules', 'thursday': 'huwebes',
+        'friday': 'biyernes', 'saturday': 'sabado', 'sunday': 'linggo'}
+ENGLISH_GLUE = {'the', 'and', 'is', 'are', 'of', 'to', 'for', 'with', 'will', 'must', 'should', 'be', 'on', 'at',
+                'from', 'by', 'this', 'that', 'it', 'you', 'your', 'can', 'if', 'or', 'an', 'a', 'in', 'not', 'only'}
+
+
+def check_tagalog(text, section_text, english_summary=''):
+    """Code-only checks for an AI-written Tagalog summary.
+
+    Returns (text, warnings). text is '' when it must not be used (a figure or a day that is not in the section).
+    Warnings are shown to staff in the review screen; they do not block saving.
+    """
+    text = ' '.join((text or '').split())[:600]
+    if not text:
+        return '', []
+    if not numbers_supported(text, section_text):
+        return '', ['Dropped: it had a number that is not in the section.']
+    words = re.findall(r"[a-zñ]+", text.lower())
+    section_words = set(re.findall(r"[a-zñ]+", norm(section_text)))
+    for english, tagalog in DAYS.items():
+        said = english in words or (tagalog in words and tagalog != 'linggo')
+        if said and english not in section_words and tagalog not in section_words:
+            return '', [f'Dropped: it names a day ({english.title()}) that the section does not mention.']
+    warnings = []
+    if 'linggo' in words and 'sunday' not in section_words and 'linggo' not in section_words:
+        warnings.append('Check "linggo": it can mean Sunday or week.')
+    if words and sum(w in ENGLISH_GLUE for w in words) / len(words) > 0.2:
+        warnings.append('Has a lot of English; check it reads as Tagalog.')
+    base = len((english_summary or '').split())
+    if base >= 5 and not (0.5 <= len(words) / base <= 4):
+        warnings.append('Length is unusual compared with the English summary; check nothing is missing or added.')
+    return text, warnings
