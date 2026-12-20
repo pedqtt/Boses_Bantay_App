@@ -37,8 +37,8 @@ class KbRetrievalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             kb_retrieval.retrieve_v2('q', FakeDb([{'section_id': 'a', 'content': '', 'best_similarity': 0.9}]), models(), 4, 0.2)
 
-    def test_default_index_format_is_v1(self):
-        self.assertEqual(config.INDEX_FORMAT, 'v1')
+    def test_default_index_format_is_v2(self):
+        self.assertEqual(config.INDEX_FORMAT, 'v2')  # v1 stays available as INDEX_FORMAT=v1
 
 
 if __name__ == '__main__':
