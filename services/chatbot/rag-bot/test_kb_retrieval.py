@@ -37,6 +37,18 @@ class KbRetrievalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             kb_retrieval.retrieve_v2('q', FakeDb([{'section_id': 'a', 'content': '', 'best_similarity': 0.9}]), models(), 4, 0.2)
 
+    def test_what_happened_is_logged_and_the_question_is_kept_only_when_nothing_answers_it(self):
+        import time
+        db = FakeDb([{'section_id': 'weak', 'document_title': 'X', 'heading': 'h', 'context_header': 'X', 'content': 'weak', 'page_start': None, 'best_similarity': 0.01}])
+        self.assertEqual(kb_retrieval.retrieve_v2('How do I get a moon permit?', db, models(), 4, 0.2), ())
+        good = FakeDb([{'section_id': 'abc', 'document_title': 'D', 'heading': 'h', 'context_header': 'D', 'content': 'text', 'page_start': 1, 'best_similarity': 0.9}])
+        kb_retrieval.retrieve_v2('clearance fee', good, models(), 4, 0.2)
+        time.sleep(0.4)
+        miss = [a for n, a in db.calls if n == 'kb_log_query'][0]
+        hit = [a for n, a in good.calls if n == 'kb_log_query'][0]
+        self.assertEqual((miss['p_outcome'], 'moon permit' in miss['p_question']), ('not_documented', True))
+        self.assertEqual((hit['p_outcome'], hit['p_question'], hit['p_section_ids']), ('answered', '', ['abc']))
+
     def test_default_index_format_is_v2(self):
         self.assertEqual(config.INDEX_FORMAT, 'v2')  # v1 stays available as INDEX_FORMAT=v1
 

@@ -390,7 +390,8 @@ def handle_message(message, state, kb=None):
     # detail picks, follow-ups and out-of-scope requests keep their existing paths.
     # Set BB_FREE_CHAT=0 to restore the menu-first behaviour.
     free_ask = (os.getenv('BB_FREE_CHAT', '1').strip() != '0' and intent in {'in_scope_question', 'ambiguous'}
-                and ('?' in message or len(text.split()) >= 2))  # two or more words search the documents first; a single vague word still offers choices
+                and ('?' in message or len(text.split()) >= 1)
+                and not (len(text.split()) == 1 and whole_categories))  # any topic words search first; only a bare category name (like "certificates") opens its menu
     if specific and not topic_matches and category_mentions and not free_ask:
         push(state)
         category = category_mentions[0]

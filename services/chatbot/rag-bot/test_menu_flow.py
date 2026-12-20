@@ -62,11 +62,13 @@ class MenuFlowTests(unittest.TestCase):
         self.assertEqual(result.mode, 'concise')
         self.assertNotIn('Kumusta', result.text)
 
-    def test_vague_word_shows_two_to_four_choices(self):
-        result = handle_message('clearance', ChatState())
-        self.assertEqual(result.kind, 'menu')
+    def test_a_bare_category_name_opens_its_choices_but_a_topic_word_searches(self):
         import re
+        result = handle_message('certificates', ChatState())
+        self.assertEqual(result.kind, 'menu')
         self.assertTrue(2 <= len(re.findall(r'(?m)^\d+\.', result.text)) <= 4)
+        for word in ('basura', 'garbage'):
+            self.assertEqual(handle_message(word, ChatState()).kind, 'answer', word)
 
     def test_topic_phrases_search_the_documents_instead_of_showing_a_menu(self):
         for phrase in ('garbage collection', 'koleksyon ng basura', 'hall rental fee', 'covered court rental'):
