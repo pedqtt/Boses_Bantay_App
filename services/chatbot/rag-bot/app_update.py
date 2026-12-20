@@ -31,6 +31,10 @@ class UpdateError(Exception):
     """A problem worded for the person using the app."""
 
 
+class NothingPublished(UpdateError):
+    """No newer version exists yet. Not a problem: the computer is simply on the latest one."""
+
+
 def install_root():
     # .../BosesBantay/boses-bantay-mobile/services/chatbot/rag-bot/app_update.py -> .../BosesBantay
     return Path(__file__).resolve().parents[4]
@@ -54,7 +58,7 @@ def _get(url, limit, opener=urlopen):
             data = response.read(limit + 1)
     except HTTPError as error:
         if error.code == 404:
-            raise UpdateError('No update has been published yet. Nothing to install.') from error
+            raise NothingPublished("You're on the latest version.") from error
         raise UpdateError(f'The update server answered with an error ({error.code}). Try again later.') from error
     except Exception as error:
         raise UpdateError('Could not reach the update server. Check the internet connection and try again.') from error

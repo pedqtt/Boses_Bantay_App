@@ -214,7 +214,9 @@ class DesktopControls:
                         self.update_pack=result['package']
                         say('A newer version is ready. Services keep running until you restart them.',TEXT); settle('Update now')
                     else:
-                        say('This computer is up to date.',GREEN); settle('Check again')
+                        say("You're on the latest version.",GREEN); settle('Check again')
+                except app_update.NothingPublished:
+                    say("You're on the latest version.",GREEN); settle('Check again')
                 except app_update.UpdateError as error:
                     say(str(error),RED); settle('Try again')
                 except Exception:
