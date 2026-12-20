@@ -184,6 +184,57 @@ class DesktopControls:
         self.copy_status_button.grid(row=0,column=3)
         kit.column_lines(row,(2,3))
 
+        self._build_updates(content)
+
+    def _build_updates(self,content):
+        """One button: check for a newer version, then install it. Settings and models are never touched."""
+        import app_update
+        if not app_update.available(): return  # a developer's folder, not an installed copy
+        self.update_pack=None
+        head,body=kit.panel(content,'Updates','')
+        row=self._service_table(body)
+        self.update_label=tk.Label(row,text='Check if a newer version is ready.',bg=WHITE,fg=TEXT,font=(kit.FONT, 11),wraplength=430,justify='left',anchor='w')
+        self.update_label.grid(row=0,column=0,sticky='w',padx=(kit.PAD,0),pady=14)
+        self.update_button=kit.Button(row,'Check for updates',self.update_clicked,width=150,height=28)
+        self.update_button.grid(row=0,column=3)
+
+    def update_clicked(self):
+        import app_update
+        def say(words,colour=MUTED):
+            self.root.after(0,lambda:self.update_label.configure(text=words,fg=colour))
+        def settle(label):
+            self.root.after(0,lambda:self.update_button.configure(state='normal',text=label))
+        self.update_button.configure(state='disabled')
+        if self.update_pack is None:
+            say('Checking…')
+            def check():
+                try:
+                    result=app_update.check()
+                    if result['state']=='available':
+                        self.update_pack=result['package']
+                        say('A newer version is ready. Services keep running until you restart them.',TEXT); settle('Update now')
+                    else:
+                        say('This computer is up to date.',GREEN); settle('Check again')
+                except app_update.UpdateError as error:
+                    say(str(error),RED); settle('Try again')
+                except Exception:
+                    say('Could not check for updates. Try again in a moment.',RED); settle('Try again')
+            threading.Thread(target=check,daemon=True).start()
+            return
+        if not messagebox.askyesno('Update','Install the newer version now? Your settings and AI models are kept. You will need to quit and reopen this app afterwards.'):
+            self.update_button.configure(state='normal'); return
+        package=self.update_pack
+        def install():
+            try:
+                count=app_update.apply(package,say=lambda words:say(words))
+                self.update_pack=None
+                say(f'Updated ({count} files). Press Quit app, then open it again to finish.',GREEN); settle('Check for updates')
+            except app_update.UpdateError as error:
+                say(str(error),RED); settle('Try again')
+            except Exception:
+                say('The update failed and nothing was changed. Try again.',RED); settle('Try again')
+        threading.Thread(target=install,daemon=True).start()
+
 
     def _service_table(self,parent):
         """The same columns as the Models page: name, links, status, control."""
