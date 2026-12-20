@@ -161,7 +161,12 @@ def stream_plain(question, passages, models, language, session_context=None, on_
     runtime_logger().info('latency plain_validation citation_errors=%d', len(errors))
     if errors:
         reset(); yield ChatEvent('text', UNVERIFIED[language]); yield ChatEvent('done'); return
-    answer = response.answer
+    from day_check import fix_answer
+    answer, day_fixes, day_drops = fix_answer(response.answer, passages)
+    if day_fixes or day_drops:
+        runtime_logger().info('plain_day_check fixed=%d dropped=%d', day_fixes, day_drops)
+    if not answer.strip():
+        reset(); yield ChatEvent('text', UNVERIFIED[language]); yield ChatEvent('done'); return
     cited = {int(n) for n in re.findall(r'\[(\d+)\]', answer)}
     sources = tuple(p for p in passages if p.number in cited)
     yield ChatEvent('text', answer + '\n\n' + sources_block(sources, language))
