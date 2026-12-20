@@ -141,7 +141,7 @@ function TypingDots() {
 }
 
 /** Opening screen: the existing greeting and six vertical category options. */
-function ChatEmptyState({ onPickPrompt, starters, onPickStarter }: { onPickPrompt: (category: (typeof CHAT_CATEGORIES)[number]) => void; starters: string[]; onPickStarter: (question: string) => void }) {
+function ChatEmptyState({ starters, onPickStarter }: { starters: string[]; onPickStarter: (question: string) => void }) {
   return (
     <View style={{ width: "100%", maxWidth: 560, alignSelf: "center", paddingTop: 24, paddingBottom: 28 }}>
       <Animated.View entering={FadeIn.duration(300)} style={{ alignItems: "center", marginBottom: 16 }}>
@@ -171,30 +171,7 @@ function ChatEmptyState({ onPickPrompt, starters, onPickStarter }: { onPickPromp
             </Animated.View>
           ))}
         </View>
-      ) : (<>
-      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12, paddingHorizontal: 2 }}>
-        <Text style={{ fontSize: 12, lineHeight: 18, fontWeight: "600", color: colors.onSurfaceVariant }}>{CHAT_CHOICE_LABELS.categories.taglish}</Text>
-        <Text style={{ fontSize: 11, lineHeight: 18, color: colors.onSurfaceFaint }}>{CHAT_CATEGORIES.length} pagpipilian</Text>
-      </View>
-      <View style={{ gap: 12 }}>
-        {CHAT_CATEGORIES.map((category, i) => (
-          <Animated.View key={category.id} entering={FadeInUp.duration(260).delay(80 + i * 32).easing(Easing.out(Easing.cubic))}>
-            <Pressable onPress={() => onPickPrompt(category)} accessibilityRole="button" accessibilityLabel={`${i + 1}. ${category.label}`}
-              className="active:opacity-70"
-              style={{ width: "100%", flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 18, backgroundColor: colors.residentTint, borderWidth: 1, borderColor: colors.residentAccentOutline, paddingVertical: 16, paddingHorizontal: 16 }}>
-              <View style={{ width: 30, height: 30, flexShrink: 0, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: "#FFFFFF" }}>
-                <Text style={{ fontSize: 13, fontWeight: "600", color: BOT_COLORS.accent }}>{i + 1}</Text>
-              </View>
-              <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: "600", color: colors.onPrimaryContainer }}>{category.label}</Text>
-                <Text style={{ fontSize: 12, lineHeight: 18, color: colors.onSurfaceVariant }}>{category.example}</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={BOT_COLORS.accent} />
-            </Pressable>
-          </Animated.View>
-        ))}
-      </View>
-      </>)}
+      ) : null}
     </View>
   );
 }
@@ -465,7 +442,7 @@ export default function BotScreen() {
             onContentSizeChange={() => { if (busy) scrollRef.current?.scrollToEnd({ animated: true }); }}
           >
             {isEmpty ? (
-              <ChatEmptyState onPickPrompt={(category) => handleSend(category.label)} starters={starters} onPickStarter={(question) => handleSend(question)} />
+              <ChatEmptyState starters={starters} onPickStarter={(question) => handleSend(question)} />
             ) : (
               <View className="pt-6 pb-8" style={{ gap: 28 }}>
                 {messages.map((m) =>
