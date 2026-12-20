@@ -124,8 +124,8 @@ TERMS = (
       'A new computer needs up to 16 GB of free disk space, including the AI models.',
       'An NVIDIA graphics card is optional and speeds up transcription.')),
     ('Third-Party Software',
-     ('Setup will install, where absent, Python, Ollama (AI model engine), Ngrok (public service address) and '
-      'FFmpeg (audio processing), together with the required Python libraries.',
+     ('Setup will install, where absent, Python, Ollama (AI model engine), Ngrok (public service address), '
+      'together with the required Python libraries.',
       'Setup will accept the licence terms of these products on your behalf. Each remains subject to its '
       "publisher's terms.")),
     ('Changes to This Computer',
@@ -153,16 +153,16 @@ TERMS = (
       'To remove the application, delete the install folder and the desktop shortcut. Third-party tools may be '
       'uninstalled from Windows Settings.')),
 )
-STEP_DETAILS = ('Python version and graphics card', 'Ollama, Ngrok, FFmpeg', 'Services App and speech service',
+STEP_DETAILS = ('Python version and graphics card', 'Ollama, Ngrok', 'Services App and speech service',
                 'Libraries and local settings', 'Installed later, in the app', 'Boses Bantay Services')
 GREY = '#e6e9f0'  # hairlines inside a list
 SIDE_WIDTH, ROW = 212, 46  # the step list
 SPARE_MB = 1024  # room to leave free beyond the measured sizes
 # Measured sizes in MB: (download, space on disk). Tools and libraries from their publishers, December 2026.
-SIZES = {'ollama': (1950, 3472), 'ngrok': (10, 24), 'ffmpeg': (252, 674),
+SIZES = {'ollama': (1950, 3472), 'ngrok': (10, 24),
          'libraries-gpu': (1450, 2660), 'libraries-cpu': (184, 710)}
 MODEL_MB = {'qwen3:4b': 2382, 'nomic-embed-text': 262, 'small': 464, 'large-v3': 2948}
-TOOLS = ('ollama', 'ngrok', 'ffmpeg')
+TOOLS = ('ollama', 'ngrok')
 PRESENT_MB = {'python': 145, 'winget': 145}  # always there by the time this window opens; never added to the total
 
 
@@ -219,11 +219,21 @@ REQUIREMENTS = (
     ('winget', 'Windows Package Manager', 'Installs the tools'),
     ('ollama', 'Ollama', 'AI model engine'),
     ('ngrok', 'Ngrok', 'Public service address'),
-    ('ffmpeg', 'FFmpeg', 'Audio processing'),
     ('packages', 'Python packages', 'Chatbot and speech libraries'),
     ('gpu', 'NVIDIA graphics card', 'Faster transcription (optional)'),
     ('models', 'AI models', 'Chat and speech models'),
 )
+
+
+def error_report(failure, root):
+    """The failure and the last log lines. Enrollment codes are hidden."""
+    path = Path(root) / '.private' / 'setup.log'
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()[-60:]
+    except OSError:
+        lines = ['(no setup log was written)']
+    tail = re.sub(r'(?<= enroll )\S+', '[hidden]', '\n'.join(lines))
+    return f'{failure}\nLog file: {path}\n\n{tail}\n'
 
 
 def requirement_checks(root):
@@ -232,18 +242,17 @@ def requirement_checks(root):
     version = '.'.join(str(part) for part in sys.version_info[:3])
     supported = (3, 10) <= sys.version_info[:2] <= (3, 12)
     yield 'python', f'Installed ({version})' if supported else f'{version} not supported', 'ok' if supported else 'missing'
-    found = {name: bool(setup.find_tool(name)) for name in ('ollama', 'ffmpeg')}
+    found = {'ollama': bool(setup.find_tool('ollama'))}
     yield ('ollama', *tool(found['ollama']))
-    yield ('ffmpeg', *tool(found['ffmpeg']))
     found['ngrok'] = bool(setup.ngrok_ready())  # runs the agent to read its version
     old = not found['ngrok'] and bool(setup.find_tool('ngrok'))
     yield ('ngrok', 'Will be updated', 'todo') if old else ('ngrok', *tool(found['ngrok']))
     if shutil.which('winget'):
         yield 'winget', 'Installed', 'ok'
-    elif found['ollama'] and found['ffmpeg']:
+    elif found['ollama'] and found['ngrok']:
         yield 'winget', 'Not needed', 'note'
     else:
-        yield 'winget', 'Get "App Installer" from Microsoft Store', 'missing'
+        yield 'winget', 'Not found (downloading directly)', 'note'
     yield ('packages', *tool(setup.is_installed(root)))
     gpu = setup.has_nvidia_gpu(None)
     yield 'gpu', 'Found' if gpu else 'Not found', 'ok' if gpu else 'note'
@@ -432,7 +441,7 @@ class Installer:
         self.status_labels, self.size_labels, self.group_totals = {}, {}, []
         names = {key: (name, use) for key, name, use in REQUIREMENTS}
         line = 0
-        for group, keys in (('SOFTWARE', ('python', 'winget', 'ollama', 'ngrok', 'ffmpeg', 'packages')),
+        for group, keys in (('SOFTWARE', ('python', 'winget', 'ollama', 'ngrok', 'packages')),
                             ('HARDWARE AND MODELS', ('gpu', 'models'))):
             for column, words in ((0, group), (2, 'Size'), (3, 'Status')):
                 tk.Label(table, text=words, bg=WHITE, fg=MUTED, font=(SEMI, 9), padx=0).grid(
@@ -776,6 +785,7 @@ class Installer:
         else:
             page = self.new_page('Installing', 'Setup did not finish')
             self.buttons(('Close', self.window.destroy), ('Open log folder', self.open_log_folder),
+                         ('Copy details', self.copy_details),
                          ('Try again', self.show_welcome, True))
             self.text(page, self.failure or self.status.get(), fg=RED, bold=True)
             self.text(page, f'Stopped during: {setup.STEPS[self.current_step - 1]}.', pady=(10, 0))
@@ -792,6 +802,12 @@ class Installer:
             messagebox.showinfo('Open the app', f'Open the "Boses Bantay Services" shortcut on your desktop.\n({error})')
             return
         self.window.destroy()
+
+    def copy_details(self):
+        """Puts the error and the end of the setup log on the clipboard, ready to paste in a message."""
+        self.window.clipboard_clear()
+        self.window.clipboard_append(error_report(self.failure or self.status.get(), self.install_root))
+        messagebox.showinfo('Copy details', 'Copied. Paste it into a message to the person helping you.')
 
     def open_log_folder(self):
         folder = self.install_root / '.private'

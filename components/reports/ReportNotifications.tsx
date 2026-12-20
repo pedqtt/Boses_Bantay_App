@@ -275,12 +275,8 @@ export function ReportNotifications({ owner, reports, notices = [], loading: rep
     finally { setMarking(false); }
   }
   const bell = <Pressable accessibilityRole="button" accessibilityLabel={`Notifications${preferences.notificationsEnabled && unread ? `, ${unread} hindi pa nababasa` : ""}`} onPress={() => router.push("/(resident)/notifications")} hitSlop={10} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
-      <Ionicons name="notifications-outline" size={26} color="#FFFFFF" />
-      {preferences.notificationsEnabled && unread > 0 && <View pointerEvents="none" style={{ position: "absolute", top: 1, left: 20, minWidth: 22, height: 22, alignItems: "center", justifyContent: "center" }}>
-        <View style={{ minWidth: 22, height: 22, paddingHorizontal: unread > 9 ? 5 : 0, borderRadius: 11, backgroundColor: "#FF4D63", borderWidth: 2, borderColor: "#021C84", alignItems: "center", justifyContent: "center" }}>
-          <Text variant="caption" style={{ color: "#FFFFFF", fontSize: 11, lineHeight: 14, fontWeight: "800", textAlign: "center", includeFontPadding: false, textAlignVertical: "center", fontVariant: ["tabular-nums"] }}>{unread > 9 ? "9+" : unread}</Text>
-        </View>
-      </View>}
+      <Ionicons name="notifications-outline" size={22} color="rgba(255,255,255,0.92)" />
+      {preferences.notificationsEnabled && unread > 0 && <View pointerEvents="none" style={{ position: "absolute", top: 11, right: 11, width: 8, height: 8, borderRadius: 4, backgroundColor: "#FF4D63" }} />}
     </Pressable>;
   const preview = <View style={s.previewSection}>
     <View style={s.previewHeading}><View style={{ flexShrink: 1, gap: 1 }}><Text accessibilityRole="header" style={s.previewTitle}>Notifications</Text><Text style={{ fontSize: 12, lineHeight: 17, color: "#718096" }}>Mga update sa inyong mga ulat</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Buksan lahat ng notifications" onPress={() => router.push("/(resident)/notifications")} style={homeStyles.link}><Text style={homeStyles.linkText}>Tingnan lahat</Text><Ionicons name="chevron-forward" size={14} color={colors.primary} /></Pressable></View>

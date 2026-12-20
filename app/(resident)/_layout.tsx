@@ -7,6 +7,8 @@ import { Tabs, router, usePathname } from "expo-router";
 import { View, Pressable, Animated, PanResponder, Easing, useWindowDimensions, type ColorValue } from "react-native";
 import { Ionicons } from "@/components/AppIcon";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { StatusBar } from "expo-status-bar";
+import { setBarsTranslucent } from "@/lib/edge-to-edge";
 import type { BottomTabBarButtonProps } from "@react-navigation/bottom-tabs";
 import { colors } from "@/lib/theme";
 import { getBotButtonSize, useAppPreferences } from "@/lib/app-preferences";
@@ -50,8 +52,8 @@ function TabIcon({
     return () => animation.stop();
   }, [focused, highlight]);
   return (
-    <View style={{ width: 48, height: 34, alignItems: "center", justifyContent: "center" }}>
-      <Animated.View pointerEvents="none" style={{ position: "absolute", width: 48, height: 34, borderRadius: 13, backgroundColor: "#E8EFFB", borderWidth: 1, borderColor: "#B9CDEE", opacity: highlight, transform: [{ scale: highlight.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }] }} />
+    <View style={{ width: 56, height: 34, alignItems: "center", justifyContent: "center" }}>
+      <Animated.View pointerEvents="none" style={{ position: "absolute", width: 56, height: 34, borderRadius: 17, backgroundColor: "#E6EDFD", opacity: highlight, transform: [{ scale: highlight.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }] }} />
       <Ionicons name={focused ? filled : outline} size={22} color={focused ? colors.primary : typeof color === "string" ? color : colors.primary} style={{ fontStyle: "normal", fontWeight: "normal" }} />
     </View>
   );
@@ -127,12 +129,12 @@ function ReportFabButton({
         accessibilityState={accessibilityState}
         className="items-center justify-center bg-brand"
         style={{
-          width: 56,
-          height: 56,
-          borderRadius: 20,
-          marginTop: -20,
+          width: 52,
+          height: 52,
+          borderRadius: 26,
+          marginTop: -18,
           borderWidth: 3,
-          borderColor: focused ? "#DCE8FF" : "white",
+          borderColor: focused ? "#C9D8FA" : "white",
           // Toned down from the original (0.28 opacity, radius 8,
           // elevation 6) — enough was still a genuine depth cue that
           // this control is raised above the bar, but the brand-blue glow
@@ -143,16 +145,16 @@ function ReportFabButton({
           // depth cues, not just size).
           shadowColor: "#172033",
           shadowOffset: { width: 0, height: 2 },
-          shadowOpacity: 0.06,
-          shadowRadius: 4,
-          elevation: 2,
+          shadowOpacity: 0.12,
+          shadowRadius: 6,
+          elevation: 4,
         }}
       >
         <Ionicons name="mic-outline" size={23} color="white" style={{ fontStyle: "normal", fontWeight: "normal" }} />
       </Pressable>
       <Text variant="navigation" preserveTruncation numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}
         style={{
-          marginTop: 5,
+          marginTop: 3,
           // Same `ink-faint` (#4B5563) inactive color as the rest of the
           // bar — see the tabBarInactiveTintColor comment below for why.
           color: focused ? colors.primary : colors.onSurfaceFaint,
@@ -212,6 +214,8 @@ type FabPosition = { x: number; y: number };
  * double-tap) still reaches the Pressable's onPress uninterrupted — this
  * isn't a second, separate tap handler bolted onto the pan gesture.
  */
+// How visible the chatbot button stays while it is resting.
+const FAB_IDLE_OPACITY = 0.35;
 function BotFab({
   bottom,
   insetTop,
@@ -392,45 +396,40 @@ function BotFab({
           <View pointerEvents="none" style={{ position: "absolute", bottom: -5, ...(startPosition.x < (minX + maxX) / 2 ? { left: 26 } : { right: 26 }), width: 9, height: 9, backgroundColor: "#E7EEFF", borderRightWidth: 1, borderBottomWidth: 1, borderColor: "#A8BBE8", transform: [{ rotate: "45deg" }] }} />
         </Animated.View>
       )}
-      <Pressable
-        onPressIn={() => { pressed.current = true; wakeFab(); }}
-        onPressOut={() => { pressed.current = false; scheduleFade(); }}
-        onFocus={() => { focused.current = true; wakeFab(); }}
-        onBlur={() => { focused.current = false; scheduleFade(); }}
-        onPress={() => { onDismissWelcome(); router.push("/(resident)/bot"); }}
-        accessibilityRole="button"
-        // No visible text label anymore (removed per explicit request), so
-        // this accessibilityLabel is the only place the button's purpose is
-        // still spelled out — screen readers still announce "Ask the Bot,"
-        // even though sighted users now rely on the icon alone.
-        accessibilityLabel="Ask the Bot. Draggable — you can move it anywhere on screen."
-        className="items-center justify-center"
-        style={{
-          width: fabSize,
-          height: fabSize,
-          borderRadius: fabSize / 2,
-          backgroundColor: "#7181AE",
-          borderWidth: 4,
-          borderColor: "white",
-          shadowColor: colors.primary,
-          shadowOffset: { width: 0, height: 1 },
-          shadowOpacity: 0.08,
-          shadowRadius: 4,
-          elevation: 2,
-        }}
-      >
-        {/* Keep the rim, icon and shadow opaque; only the blue surface softens. */}
-        <Animated.View pointerEvents="none" style={{
-          position: "absolute", top: 0, right: 0, bottom: 0, left: 0,
-          borderRadius: (fabSize - 8) / 2,
-          backgroundColor: colors.primary,
-          opacity: activeTint,
-        }} />
-        <Ionicons name="chatbubble-ellipses" size={Math.round(fabSize * 0.42)} color="white" />
-      </Pressable>
+      {/* Idle, the whole button turns see-through so content shows behind it.
+          No drop shadow: Android draws one as a dark patch under a faded view. */}
+      <Animated.View style={{ opacity: activeTint.interpolate({ inputRange: [0, 1], outputRange: [FAB_IDLE_OPACITY, 1] }) }}>
+        <Pressable
+          onPressIn={() => { pressed.current = true; wakeFab(); }}
+          onPressOut={() => { pressed.current = false; scheduleFade(); }}
+          onFocus={() => { focused.current = true; wakeFab(); }}
+          onBlur={() => { focused.current = false; scheduleFade(); }}
+          onPress={() => { onDismissWelcome(); router.push("/(resident)/bot"); }}
+          accessibilityRole="button"
+          // No visible text label anymore (removed per explicit request), so
+          // this accessibilityLabel is the only place the button's purpose is
+          // still spelled out — screen readers still announce "Ask the Bot,"
+          // even though sighted users now rely on the icon alone.
+          accessibilityLabel="Ask the Bot. Draggable — you can move it anywhere on screen."
+          className="items-center justify-center"
+          style={{
+            width: fabSize,
+            height: fabSize,
+            borderRadius: fabSize / 2,
+            backgroundColor: colors.primary,
+            borderWidth: 1.5,
+            borderColor: "rgba(255,255,255,0.7)",
+          }}
+        >
+          <Ionicons name="chatbubble-ellipses-outline" size={Math.round(fabSize * 0.44)} color="white" />
+        </Pressable>
+      </Animated.View>
     </Animated.View>
   );
 }
+
+// Screens with the blue header: the four tabs, Settings and its forms.
+const BLUE_HEADER_PATHS = ["/home", "/reports", "/directory", "/profile", "/settings", "/change-password", "/verify-id"];
 
 export default function ResidentLayout() {
   const { width, height } = useWindowDimensions();
@@ -443,6 +442,14 @@ export default function ResidentLayout() {
   // the last few pixels of the bar instead of sitting cleanly below it.
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
+  // Set once for all of them: flipping the system bars per screen made the
+  // page and the tab bar jump on every switch.
+  const onBlueHeader = BLUE_HEADER_PATHS.includes(pathname);
+  useEffect(() => {
+    if (!onBlueHeader) return;
+    setBarsTranslucent(true);
+    return () => { requestAnimationFrame(() => setBarsTranslucent(false)); };
+  }, [onBlueHeader]);
   // Hidden during the report flow and on the bot screen itself — both
   // screens hide the tab bar for the same misclick-prevention reason, and
   // a floating "open the bot" button has nothing to float above once the
@@ -460,7 +467,11 @@ export default function ResidentLayout() {
     pathname === "/bot" ||
     pathname === "/verify-id" ||
     pathname === "/service-complaint" || pathname === "/change-password";
-  const tabBarHeight = 72 + insets.bottom + textHeightExtra;
+  // Floating pill: the bar itself is barHeight tall, inset 16px from the sides and
+  // lifted 10px above the system gesture bar. tabBarHeight is the total space it
+  // occupies, which scroll padding, hide-on-scroll travel and the Bot FAB use.
+  const barHeight = 72 + textHeightExtra;
+  const tabBarHeight = barHeight + 10 + insets.bottom;
   const navbarScroll = useNavbarScrollController(pathname, tabBarHeight);
   // Lifted out of BotFab itself — see the comment on BotFab for why: it's
   // conditionally rendered, so state local to it would reset every time
@@ -483,8 +494,11 @@ export default function ResidentLayout() {
     <NavbarScrollProvider value={navbarScroll.value}>
     <View style={{ flex: 1, backgroundColor: colors.residentBackground }}>
       <ComplaintCameraRecovery />
+    {onBlueHeader && <StatusBar style="light" />}
     <Tabs
       backBehavior="fullHistory"
+      // Screens stay attached, so switching back does not re-lay them out.
+      detachInactiveScreens={false}
       screenOptions={{
         headerShown: false,
         tabBarButton: (props) => <SubtleTabButton {...props} />,
@@ -503,25 +517,26 @@ export default function ResidentLayout() {
         // One rounded background layer; keep the outer bar unclipped for the raised report action.
         tabBarBackground: () => (
           <View pointerEvents="none" style={{
-            position: "absolute", top: 0, right: 0, bottom: 0, left: 0,
+            position: "absolute", top: 0, right: 14, bottom: 0, left: 14,
             backgroundColor: "#FFFFFF",
-            borderTopLeftRadius: 24,
-            borderTopRightRadius: 24,
-            // Upward shadows separate the bar from scrolling content on Android and iOS.
+            borderRadius: 28,
+            borderWidth: 1,
+            borderColor: "#DDE3EE",
+            // Soft shadow all around so the pill reads as floating.
             boxShadow: [
-              { offsetX: 0, offsetY: -6, blurRadius: 20, spreadDistance: 0, color: "rgba(25, 47, 88, 0.10)" },
-              { offsetX: 0, offsetY: -1, blurRadius: 4, spreadDistance: 0, color: "rgba(25, 47, 88, 0.07)" },
+              { offsetX: 0, offsetY: 10, blurRadius: 28, spreadDistance: 0, color: "rgba(25, 47, 88, 0.16)" },
+              { offsetX: 0, offsetY: 2, blurRadius: 6, spreadDistance: 0, color: "rgba(25, 47, 88, 0.10)" },
             ],
           }} />
         ),
         tabBarStyle: {
           position: "absolute",
-          bottom: 0, left: 0, right: 0,
+          bottom: insets.bottom + 10, left: 0, right: 0,
           transform: [{ translateY: navbarScroll.translateY }],
-          height: tabBarHeight,
-          paddingBottom: insets.bottom + 8,
+          height: barHeight,
+          paddingBottom: 8,
           paddingTop: 11,
-          paddingHorizontal: 6,
+          paddingHorizontal: 22,
           backgroundColor: "transparent",
           borderWidth: 0,
           borderTopWidth: 0,
@@ -551,6 +566,7 @@ export default function ResidentLayout() {
       <Tabs.Screen
         name="reports"
         options={{
+          lazy: false,
           title: "Reports",
           tabBarIcon: ({ focused, color }) => (
             <TabIcon focused={focused} outline="document-text-outline" filled="document-text" color={color} />
@@ -591,6 +607,8 @@ export default function ResidentLayout() {
       <Tabs.Screen
         name="directory"
         options={{
+          // Built ahead of time so the first visit does not start blank.
+          lazy: false,
           title: "Directory",
           tabBarIcon: ({ focused, color }) => (
             <TabIcon focused={focused} outline="call-outline" filled="call" color={color} />
@@ -605,6 +623,8 @@ export default function ResidentLayout() {
       <Tabs.Screen
         name="profile"
         options={{
+          // Built ahead of time so the first visit does not start blank.
+          lazy: false,
           title: "Profile",
           tabBarIcon: ({ focused, color }) => (
             <TabIcon focused={focused} outline="person-outline" filled="person" color={color} />

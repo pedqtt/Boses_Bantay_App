@@ -70,7 +70,7 @@ export default function PendingScreen() {
         </Text>
 
         <Text className="text-[15px] text-ink-soft mb-2 text-center leading-7">
-          Salamat po sa pag-upload ng inyong Barangay ID, {profile?.firstName || "Residente"}.
+          Salamat po sa pag-upload ng inyong QC ID, {profile?.firstName || "Residente"}.
         </Text>
 
         <Text className="text-[15px] text-ink-soft mb-10 text-center leading-7">

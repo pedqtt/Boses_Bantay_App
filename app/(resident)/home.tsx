@@ -4,8 +4,7 @@ import { Text } from "@/components/AppText";
 import { useTypography } from "@/lib/typography-context";
 import { homeStyles } from "@/components/home/homeStyles";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { View, ScrollView, Animated, Pressable, RefreshControl, StyleSheet, useWindowDimensions, AppState } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { View, Pressable, StyleSheet, useWindowDimensions, AppState } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { Ionicons } from "@/components/AppIcon";
 import { useAuth } from "@/lib/auth-context";
@@ -17,10 +16,8 @@ import { ReportNotifications } from "@/components/reports/ReportNotifications";
 import { ReportStatusBadge } from "@/components/reports/ReportStatusBadge";
 import { getGreetingPeriod, pickHomeGreeting } from "@/lib/home-greeting";
 import { colors } from "@/lib/theme";
-import { StatusBar } from "expo-status-bar";
 import { useSplashGone } from "@/lib/boot";
-import { BrandLogoPair, EdgeGlow } from "@/components/auth/AuthScreenFrame";
-import { setBarsTranslucent } from "@/lib/edge-to-edge";
+import { BlueHeaderScreen } from "@/components/BlueHeaderScreen";
 
 function homeReportDate(value: string) {
   const date = new Date(value);
@@ -29,26 +26,12 @@ function homeReportDate(value: string) {
 export default function ResidentHome() {
   const navbarScroll = useNavbarScroll();
   const splashGone = useSplashGone();
-  // Scroll position drives the header edge and the greeting, natively (no JS per frame).
-  const scrollY = useRef(new Animated.Value(0)).current;
-  const onScroll = Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true, listener: navbarScroll.onScroll as any });
-  const edgeOpacity = scrollY.interpolate({ inputRange: [0, 24], outputRange: [0, 1], extrapolate: "clamp" });
-  const welcomeStyle = {
-    opacity: scrollY.interpolate({ inputRange: [0, 70], outputRange: [1, 0], extrapolate: "clamp" }),
-    transform: [{ translateY: scrollY.interpolate({ inputRange: [0, 70], outputRange: [0, -10], extrapolate: "clamp" }) }],
-  };
-  // Blue header runs behind the status bar, matching the auth screens.
-  useFocusEffect(useCallback(() => {
-    setBarsTranslucent(true);
-    return () => setBarsTranslucent(false);
-  }, []));
   const { width, fontScale } = useWindowDimensions();
   const { scale: textScale } = useTypography();
   const stackActions = width < 360 || textScale * fontScale > 1.25;
   const [pressedAction, setPressedAction] = useState<string | null>(null);
   const { profile } = useAuth();
   const [greeting, setGreeting] = useState(() => pickHomeGreeting());
-  const hasFocusedHome = useRef(false);
   useEffect(() => {
     const updateTimePeriod = () => setGreeting(previous => {
       const now = new Date();
@@ -58,12 +41,12 @@ export default function ResidentHome() {
     const subscription = AppState.addEventListener("change", state => { if (state === "active") updateTimePeriod(); });
     return () => { clearInterval(timer); subscription.remove(); };
   }, []);
+  // The greeting stays put when coming back to Home, so the header does not
+  // change under the reader; it only moves on with the time of day.
   useFocusEffect(useCallback(() => {
-    const returning = hasFocusedHome.current;
-    hasFocusedHome.current = true;
     setGreeting(previous => {
       const now = new Date();
-      return !returning && previous.period === getGreetingPeriod(now) ? previous : pickHomeGreeting(now, previous);
+      return previous.period === getGreetingPeriod(now) ? previous : pickHomeGreeting(now, previous);
     });
   }, []));
   const [records, setRecords] = useState<{ owner: string; reports: AccountReport[] }>(() => ({ owner: profile?.id ?? "", reports: liveDataCache.accounts.get(profile?.id ?? "")?.reports ?? [] }));
@@ -110,39 +93,18 @@ export default function ResidentHome() {
   const reports = records.owner === profile?.id ? records.reports : [];
   const nowDate = new Date();
   const manila = (o: Intl.DateTimeFormatOptions) => nowDate.toLocaleDateString("en-PH", { timeZone: "Asia/Manila", ...o });
-  const today = { weekday: manila({ weekday: "short" }).toUpperCase(), day: manila({ day: "numeric" }), month: `${manila({ month: "short" }).toUpperCase()} ${manila({ year: "numeric" })}`, full: manila({ weekday: "long", month: "long", day: "numeric", year: "numeric" }) };
+  const today = { weekday: manila({ weekday: "short" }).toUpperCase(), day: manila({ day: "numeric" }), month: manila({ month: "short" }).toUpperCase(), full: manila({ weekday: "long", month: "long", day: "numeric", year: "numeric" }) };
   const name = [profile?.firstName?.trim(), profile?.lastName?.trim()].filter(Boolean).join(" ") || "Resident";
-  return <ReportNotifications owner={profile?.id ?? ""} reports={reports} notices={records.owner === profile?.id ? notices : []} loading={loading} error={error} partial={partial} refreshing={refreshing} refresh={() => load(true)}>{({ bell, preview }) => <SafeAreaView edges={["top"]} style={s.screen}>
-    <StatusBar style="light" />
-    <View style={s.header}>
-      <View style={s.logoRow}>
-        {/* Hidden until the splash has landed on this exact spot, then it takes over */}
-        <View style={s.brandGroup}>
-          <View style={{ opacity: splashGone ? 1 : 0 }}><BrandLogoPair size={46} /></View>
-          {/* Quiet wordmark: appears once the splash logos have landed */}
-          <View style={[s.wordmark, { opacity: splashGone ? 1 : 0 }]}>
-            <Text numberOfLines={1} style={s.wordmarkTop}>Boses Bantay</Text>
-            <Text numberOfLines={1} style={s.wordmarkBottom}>Barangay Milagrosa</Text>
-          </View>
-        </View>
-        {bell}
+  return <ReportNotifications owner={profile?.id ?? ""} reports={reports} notices={records.owner === profile?.id ? notices : []} loading={loading} error={error} partial={partial} refreshing={refreshing} refresh={() => load(true)}>{({ bell, preview }) => <BlueHeaderScreen eyebrow={greeting.text} title={name} keepLogos bell={bell} brandVisible={splashGone}
+    refreshing={refreshing} onRefresh={() => void load(true)} onScroll={navbarScroll.onScroll} onScrollBeginDrag={navbarScroll.onScrollBeginDrag} bottomPadding={navbarScroll.bottomPadding}
+    aside={<View style={s.welcomeDate} accessible accessibilityLabel={today.full}>
+      <Text style={s.welcomeDay}>{today.day}</Text>
+      <View style={s.welcomeDateRule} />
+      <View>
+        <Text style={s.welcomeMonth}>{today.month}</Text>
+        <Text style={s.welcomeWeekday}>{today.weekday}</Text>
       </View>
-      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: edgeOpacity }]}><EdgeGlow /></Animated.View>
-    </View>
-    <Animated.ScrollView onScroll={onScroll} onScrollBeginDrag={navbarScroll.onScrollBeginDrag} scrollEventThrottle={16} style={s.content} showsVerticalScrollIndicator={false} contentContainerStyle={[s.body, { paddingBottom: navbarScroll.bottomPadding }]}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} tintColor={colors.primary} colors={[colors.primary]} />}>
-      <Animated.View style={[s.welcome, welcomeStyle]}>
-        <View style={s.welcomeLeft}>
-          <Text numberOfLines={1} style={s.welcomeGreeting}>{greeting.text}</Text>
-          <Text variant="display" accessibilityRole="header" numberOfLines={2} style={s.welcomeName}>{name}</Text>
-        </View>
-        <View style={s.welcomeColumnRule} />
-        <View style={s.welcomeRight} accessible accessibilityLabel={today.full}>
-          <Text style={s.welcomeWeekday}>{today.weekday}</Text>
-          <Text style={s.welcomeDay}>{today.day}</Text>
-          <Text style={s.welcomeMonth}>{today.month}</Text>
-        </View>
-      </Animated.View>
+    </View>}>
       <View style={s.quickActions}>
         <View style={[s.primaryActions, stackActions && { flexDirection: "column" }]}>
           <Pressable android_ripple={{ color: "transparent" }} accessibilityRole="button" accessibilityLabel="Blotter report. I-record ang inyong salaysay." onPressIn={() => setPressedAction("blotter")} onPressOut={() => setPressedAction(null)} onPress={() => router.push("/(resident)/report")} style={[s.primaryTile, s.blotterTile, pressedAction === "blotter" && s.actionPressed]}>
@@ -191,32 +153,17 @@ export default function ResidentHome() {
       </View>
       {preview ? <View style={s.sectionRule} /> : null}
       {preview}
-    </Animated.ScrollView>
-  </SafeAreaView>}</ReportNotifications>;
+  </BlueHeaderScreen>}</ReportNotifications>;
 }
 const s = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: "#021C84" },
-  content: { flex: 1, backgroundColor: colors.residentBackground, },
-  header: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 16, backgroundColor: "#021C84" },
-  brandGroup: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 12 },
-  wordmark: { flexShrink: 1, gap: 1 },
-  wordmarkTop: { fontSize: 11, lineHeight: 15, fontWeight: "500", letterSpacing: 0.2, color: "#9FB1E3" },
-  wordmarkBottom: { fontSize: 11, lineHeight: 15, fontWeight: "500", letterSpacing: 0.2, color: "#9FB1E3" },
-  logoRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
-  welcome: { flexDirection: "row", alignItems: "center", gap: 16, padding: 18, marginBottom: 28, borderRadius: 20, borderWidth: 1, borderColor: "#DFE5EF", backgroundColor: "#FFFFFF" },
-  welcomeLeft: { flex: 1, minWidth: 0, gap: 3 },
-  welcomeGreeting: { fontSize: 13, lineHeight: 18, fontWeight: "500", color: "#64748B" },
-  welcomeName: { fontSize: 20, lineHeight: 26, fontWeight: "700", color: "#0B1B4D", letterSpacing: -0.4 },
-  welcomeColumnRule: { width: StyleSheet.hairlineWidth, alignSelf: "stretch", backgroundColor: "#DCE3EF" },
-  welcomeRight: { width: 76, alignItems: "center" },
-  welcomeWeekday: { fontSize: 10, lineHeight: 14, fontWeight: "600", letterSpacing: 1.2, color: "#64748B" },
-  welcomeDay: { fontSize: 28, lineHeight: 33, fontWeight: "700", color: "#021C84", letterSpacing: -0.5 },
-  welcomeMonth: { fontSize: 10, lineHeight: 14, fontWeight: "600", letterSpacing: 0.8, color: "#64748B" },
-  headerIdentity: { flex: 1, minWidth: 0, gap: 0 },
-  greeting: { fontSize: 11, lineHeight: 16, fontWeight: "400", color: "#9FB1E3" },
-  name: { fontSize: 14, lineHeight: 19, fontWeight: "600", color: "#FFFFFF", letterSpacing: -0.1 },
+  // Date in a thin frame: large day, fine rule, then month over weekday.
+  welcomeDate: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 6, borderWidth: 1, borderColor: "rgba(255,255,255,0.22)", borderRadius: 14 },
+  welcomeDateRule: { width: 1, alignSelf: "stretch", marginVertical: 4, backgroundColor: "rgba(255,255,255,0.22)" },
+  welcomeWeekday: { fontSize: 12, lineHeight: 18, fontWeight: "500", letterSpacing: 1.4, color: "#9FB1E3" },
+  welcomeDay: { fontSize: 32, lineHeight: 40, fontWeight: "800", letterSpacing: -1, color: "#FFFFFF", fontVariant: ["tabular-nums"] },
+  welcomeMonth: { fontSize: 12, lineHeight: 18, fontWeight: "700", letterSpacing: 1.4, color: "#FFFFFF" },
   skeleton: { backgroundColor: "#EDF0F6", borderRadius: 6 },
-  body: { paddingHorizontal: 20, paddingTop: 28, paddingBottom: 120 }, sectionTitle: homeStyles.sectionTitle,
+  sectionTitle: homeStyles.sectionTitle,
   quickActions: { marginBottom: 26 },
   reportsSection: { marginBottom: 26 },
   sectionRule: { height: StyleSheet.hairlineWidth, backgroundColor: "#D9E0EC", marginBottom: 26 },

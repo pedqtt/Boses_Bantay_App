@@ -3,7 +3,8 @@
 Turns a fresh computer into an approved Boses Bantay host:
 
   1. installs the tools (Python is already present if you are reading this):
-     Ollama, Ngrok and FFmpeg, using winget
+     Ollama and Ngrok, using winget (FFmpeg is not needed: the speech library
+     brings its own audio decoder)
   2. copies the Services App and the Whisper worker into the install folder
   3. creates their Python environments and installs the requirements
   4. writes the local settings file (.env) with the PUBLIC Supabase settings
@@ -41,6 +42,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -55,7 +57,6 @@ OLLAMA_URL = f'http://127.0.0.1:{OLLAMA_PORT}'
 WINGET_TOOLS = [  # (label, winget id, how to find it afterwards)
     ('Ollama (runs the AI models)', 'Ollama.Ollama', 'ollama'),
     ('Ngrok (the shared public address)', 'Ngrok.Ngrok', 'ngrok'),
-    ('FFmpeg (reads voice recordings)', 'Gyan.FFmpeg', 'ffmpeg'),
 ]
 SHORTCUT_NAME = 'Boses Bantay Services.lnk'
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)  # no flashing console windows when run from the window
@@ -324,11 +325,9 @@ def find_tool(name):
     if found:
         return found
     local = Path(os.environ.get('LOCALAPPDATA', ''))
-    program_files = [Path(os.environ.get(k, '')) for k in ('ProgramFiles', 'ProgramFiles(x86)')]
     candidates = {
         'ollama': [local / 'Programs/Ollama/ollama.exe'],
         'ngrok': [local / 'Microsoft/WinGet/Links/ngrok.exe', local / 'Programs/ngrok/ngrok.exe'],
-        'ffmpeg': [local / 'Microsoft/WinGet/Links/ffmpeg.exe'] + [p / 'ffmpeg/bin/ffmpeg.exe' for p in program_files],
     }.get(name, [])
     if name == 'ngrok':  # winget's own folder, when no link was made and PATH is not refreshed yet
         candidates += sorted((local / 'Microsoft/WinGet/Packages').glob('Ngrok.Ngrok_*/ngrok.exe'))
@@ -450,7 +449,7 @@ def preflight(root, skip_tools=False):
     except OSError:
         raise SetupError(f'Setup cannot write to {root}. Choose another install folder.') from None
     fresh = not all((folder / name / 'Scripts' / 'python.exe').is_file() for folder, name in venv_folders(root))
-    missing = not skip_tools and not (find_tool('ollama') and find_tool('ffmpeg') and ngrok_ready())
+    missing = not skip_tools and not (find_tool('ollama') and ngrok_ready())
     if (fresh or missing) and free_gb(root) < 2:
         raise SetupError('The install drive has less than 2 GB free. Free some space, then try again.')
     if (fresh or missing) and not internet_up():
@@ -458,21 +457,41 @@ def preflight(root, skip_tools=False):
 
 
 # -------------------------------------------------------------------- steps
+OLLAMA_DOWNLOAD = 'https://ollama.com/download/OllamaSetup.exe'  # the publisher's own installer, per user
+
+
+def download_ollama(runner):
+    """Ollama without winget: fetch the official installer and run it quietly (no administrator needed)."""
+    runner.say('   downloading Ollama from ollama.com (large, please wait)...')
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        target = Path(folder) / 'OllamaSetup.exe'
+        try:
+            with urllib.request.urlopen(OLLAMA_DOWNLOAD, timeout=60) as response, open(target, 'wb') as out:
+                for chunk in iter(lambda: response.read(1 << 20), b''):
+                    runner.check_cancelled()
+                    out.write(chunk)
+        except (OSError, http.client.HTTPException) as error:
+            runner.log(repr(error))
+            raise SetupError(f'Ollama could not be downloaded. {explain([str(error)])}') from None
+        runner.say('   installing Ollama...')
+        result = runner.run([target, '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'], check=False)
+        runner.log(f'OllamaSetup ended with code {result.returncode}')
+
+
 def install_tools(runner):
-    if not shutil.which('winget') and not runner.dry_run:
-        missing = [label for label, _, tool in WINGET_TOOLS if tool != 'ngrok' and not find_tool(tool)]
-        if missing:
-            raise SetupError('Windows Package Manager (winget) was not found. Install "App Installer" from the Microsoft Store, then run setup again.')
+    winget = bool(shutil.which('winget')) or runner.dry_run
     present = lambda tool: ngrok_ready() if tool == 'ngrok' else bool(find_tool(tool))
     for index, (label, winget_id, tool) in enumerate(WINGET_TOOLS):
         runner.progress(index / len(WINGET_TOOLS))
         if present(tool):
             runner.say(f'   {label}: already installed')
             continue
-        if tool == 'ngrok':  # missing or outdated
+        if tool == 'ngrok':  # missing or outdated; only the shared address needs it, so finish the rest
             try:
+                if not winget:
+                    raise SetupError('Ngrok was not installed. Get it from the Microsoft Store (search for ngrok).')
                 install_ngrok(runner)
-            except SetupError as error:  # only the shared address needs it, so finish the rest
+            except SetupError as error:
                 runner.check_cancelled()
                 runner.say(f'   WARNING: {error}')
             continue
@@ -482,15 +501,19 @@ def install_tools(runner):
             if fraction is not None:
                 runner.progress((index + fraction) / len(WINGET_TOOLS))
 
-        for attempt in (1, 2, 3):
-            runner.say(f'   installing {label}...' if attempt == 1 else f'   trying {label} again ({attempt} of 3)...')
-            runner.run(['winget', 'install', '-e', '--id', winget_id, '--silent', '--disable-interactivity',
-                        '--accept-package-agreements', '--accept-source-agreements'], check=False, watch=watch)
+        for attempt in (1, 2) if winget else ():
+            runner.say(f'   installing {label}...' if attempt == 1 else f'   trying {label} again...')
+            result = runner.run(['winget', 'install', '-e', '--id', winget_id, '--silent', '--disable-interactivity',
+                                 '--accept-package-agreements', '--accept-source-agreements'], check=False, watch=watch)
             if runner.dry_run or present(tool):
                 break
-            if attempt == 3:
+            runner.log(f'{winget_id}: winget ended with code {result.returncode & 0xffffffff:#010x}; '
+                       f'{tool} was not found afterwards')
+            runner.pause(5)
+        if not runner.dry_run and not present(tool):
+            download_ollama(runner)
+            if not present(tool):
                 raise SetupError(f'{label} could not be installed. {explain(runner.recent)}')
-            runner.pause(5 * attempt)
     runner.progress(1)
 
 

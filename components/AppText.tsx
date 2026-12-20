@@ -3,6 +3,7 @@ import { Text as NativeText, TextInput as NativeTextInput, StyleSheet, type Text
 import { cssInterop } from "nativewind";
 import { roleForSize, textMetrics, type TextRole } from "@/lib/typography";
 import { useTypography } from "@/lib/typography-context";
+import { appFont } from "@/lib/fonts";
 
 const InText = createContext(false);
 type AppTextProps = TextProps & { variant?: TextRole; className?: string; preserveTruncation?: boolean };
@@ -13,8 +14,10 @@ const TextBase = forwardRef<TextInstance, AppTextProps>(function AppText({ style
   const explicitSize = typeof flattened.fontSize === "number";
   // Color-only inline Text inherits from its parent; it must not rescale twice.
   const metrics = variant || explicitSize || !nested ? textMetrics(variant || roleForSize(explicitSize ? flattened.fontSize! : 16), scale) : undefined;
+  // Inline Text without its own weight keeps the parent's face.
+  const font = !flattened.fontFamily && (!nested || flattened.fontWeight) ? appFont(flattened.fontWeight) : undefined;
   const lines = !preserveTruncation && variant !== "navigation" && scale > 1 && numberOfLines === 1 ? undefined : numberOfLines;
-  return <NativeText {...props} ref={ref} allowFontScaling={allowFontScaling} numberOfLines={lines} style={[style, metrics]}><InText.Provider value={true}>{children}</InText.Provider></NativeText>;
+  return <NativeText {...props} ref={ref} allowFontScaling={allowFontScaling} numberOfLines={lines} style={[style, metrics, font]}><InText.Provider value={true}>{children}</InText.Provider></NativeText>;
 });
 export const Text = cssInterop(TextBase, { className: "style" });
 export type Text = TextInstance;
@@ -28,7 +31,7 @@ const InputBase = forwardRef<TextInputInstance, AppInputProps>(function AppTextI
   const number = (value: unknown) => typeof value === "number" ? value : 0;
   const verticalPadding = number(flattened.paddingTop ?? flattened.paddingVertical ?? flattened.padding) + number(flattened.paddingBottom ?? flattened.paddingVertical ?? flattened.padding);
   const minHeight = Math.max(number(flattened.minHeight), metrics.lineHeight + verticalPadding);
-  return <NativeTextInput {...props} ref={ref} allowFontScaling={allowFontScaling} style={[style, metrics, { minHeight }]} />;
+  return <NativeTextInput {...props} ref={ref} allowFontScaling={allowFontScaling} style={[style, metrics, { minHeight }, !flattened.fontFamily && appFont(flattened.fontWeight)]} />;
 });
 export const TextInput = cssInterop(InputBase, { className: "style" });
 export type TextInput = TextInputInstance;

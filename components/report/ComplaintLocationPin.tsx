@@ -7,6 +7,7 @@ import { Text } from "@/components/AppText";
 import { Ionicons } from "@/components/AppIcon";
 import { BackButton } from "@/components/BackButton";
 import { colors } from "@/lib/theme";
+import { appFont } from "@/lib/fonts";
 import { isWithinMilagrosa } from "@/lib/service-area";
 import { nearestStreetAddress, pinCoordinates, pinMapUrl, type LocationPin } from "@/lib/map-location";
 import { OsmPickerMap } from "./OsmPickerMap";
@@ -124,7 +125,7 @@ function Picker({ initialPin, onCancel, onConfirm }: { initialPin: LocationPin |
         </Pressable>
         
         <Text style={s.pinTitle}>{pin ? "Napiling lokasyon" : "Wala pang napiling pin"}</Text>
-        {pin && <TextInput accessibilityLabel="Address o palatandaan ng napiling pin" value={pin.address ?? ""} onChangeText={address => { locationRequest.current++; addressController.current?.abort(); setResolvingAddress(false); setAddressLookupFailed(false); setLocating(false); setPin(previous => previous ? { ...previous, address } : previous); }} placeholder="House/building no., kalye, purok o landmark" multiline maxLength={300} style={s.addressInput} />}
+        {pin && <TextInput accessibilityLabel="Address o palatandaan ng napiling pin" value={pin.address ?? ""} onChangeText={address => { locationRequest.current++; addressController.current?.abort(); setResolvingAddress(false); setAddressLookupFailed(false); setLocating(false); setPin(previous => previous ? { ...previous, address } : previous); }} placeholder="House/building no., kalye, purok o landmark" multiline maxLength={300} style={[s.addressInput, appFont()]} />}
         {pin && <Text accessibilityLiveRegion="polite" style={s.help}>{resolvingAddress ? "Finding address for this pin…" : addressLookupFailed ? "Address lookup unavailable. Enter the exact address or landmark." : "Check the address. Add a building number or landmark if needed."}</Text>}
         <Text accessibilityLiveRegion="polite" style={s.help}>{pin ? pinCoordinates(pin) : "I-tap muna ang lugar bago kumpirmahin."}</Text>
         <Pressable accessibilityRole="button" accessibilityState={{ disabled: !validPin || !ready || error || resolvingAddress }} disabled={!validPin || !ready || error || resolvingAddress} onPress={() => { if (pin && validPin) onConfirm(pin); }} style={[s.confirm, (!validPin || !ready || error || resolvingAddress) && s.disabled]}><Text style={s.confirmText}>Gamitin ang lokasyong ito</Text></Pressable>

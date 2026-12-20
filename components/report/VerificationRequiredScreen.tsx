@@ -14,9 +14,9 @@ type VerificationRequiredScreenProps = {
 const COPY = {
   unverified: {
     label: "Kailangan ng verification",
-    title: "I-verify ang inyong Barangay ID",
+    title: "I-verify ang inyong QC ID",
     body: "Para makapagsumite ng blotter report o service complaint, kailangan munang ma-verify ng barangay ang inyong ID.",
-    action: "I-verify ang Barangay ID",
+    action: "I-verify ang QC ID",
     icon: "shield-checkmark-outline",
   },
   secretary_verified: {
@@ -40,7 +40,7 @@ export function VerificationRequiredScreen({ status, onGoVerify, onGoBack }: Ver
   return <SafeAreaView edges={["top", "bottom"]} style={s.screen}>
     <View style={s.header}>
       <BackButton showLabel={false} onPress={onGoBack} />
-      <Text variant="title" accessibilityRole="header" style={s.headerTitle}>Barangay ID</Text>
+      <Text variant="title" accessibilityRole="header" style={s.headerTitle}>QC ID</Text>
     </View>
     <ScrollView style={s.scroll} contentContainerStyle={s.body} showsVerticalScrollIndicator={false}>
       <View style={s.content}>
@@ -55,12 +55,12 @@ export function VerificationRequiredScreen({ status, onGoVerify, onGoBack }: Ver
             <Text variant="label" style={s.requirementsTitle}>Ihanda bago mag-verify</Text>
             <View style={s.requirementRow}>
               <View style={s.smallIcon}><Text variant="label" style={s.stepNumber}>1</Text></View>
-              <View style={s.rowText}><Text variant="label" style={s.itemTitle}>Larawan ng Barangay ID</Text><Text variant="caption" style={s.itemHint}>Malinaw at nababasa ang detalye.</Text></View>
+              <View style={s.rowText}><Text variant="label" style={s.itemTitle}>Larawan ng QC ID</Text><Text variant="caption" style={s.itemHint}>Malinaw at nababasa ang detalye.</Text></View>
             </View>
             <View style={s.divider} />
             <View style={s.requirementRow}>
               <View style={s.smallIcon}><Text variant="label" style={s.stepNumber}>2</Text></View>
-              <View style={s.rowText}><Text variant="label" style={s.itemTitle}>Numero ng Barangay ID</Text><Text variant="caption" style={s.itemHint}>Kopyahin ang numerong nasa inyong ID.</Text></View>
+              <View style={s.rowText}><Text variant="label" style={s.itemTitle}>Numero ng QC ID</Text><Text variant="caption" style={s.itemHint}>Kopyahin ang numerong nasa inyong ID.</Text></View>
             </View>
           </View>}
           {status === "secretary_verified" && <View style={s.statusNote}>

@@ -10,13 +10,17 @@ import { AuthProvider, useAuth } from "@/lib/auth-context";
 import { colors } from "@/lib/theme";
 import { useBarsTranslucent } from "@/lib/edge-to-edge";
 import { BrandSplash } from "@/components/BrandSplash";
+import { useAppFonts } from "@/lib/fonts";
 import { setSplashGone as setBootSplashGone } from "@/lib/boot";
 // @ts-ignore
 import "../global.css";
 
 function InitialLayout() {
   const [session, setSession] = useState<Session | null>(null);
-  const [initialized, setInitialized] = useState(false);
+  const [authChecked, setInitialized] = useState(false);
+  // Screens wait for the app font so text does not jump from the system font.
+  const fontsReady = useAppFonts();
+  const initialized = authChecked && fontsReady;
   // Keep the branded splash on screen long enough for its animation to play,
   // even when the saved-session check finishes almost instantly.
   const [splashDone, setSplashDone] = useState(false);
