@@ -9,6 +9,7 @@
     "web": "expo start --web"
   },
   "dependencies": {
+    "@expo-google-fonts/inter": "^0.4.3",
     "@expo/vector-icons": "*",
     "@react-navigation/bottom-tabs": "^7.19.1",
     "@supabase/supabase-js": "^2.45.0",

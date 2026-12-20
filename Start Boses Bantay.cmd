@@ -3,7 +3,7 @@ setlocal
 rem Works from the project folder or when copied/moved to the Desktop.
 set "BOSES_PROJECT_DIR=%~dp0"
 if exist "%BOSES_PROJECT_DIR%services\chatbot\rag-bot\start_all.py" goto project_found
-set "BOSES_PROJECT_DIR=%USERPROFILE%\Downloads\BOSES BANTAY\boses-bantay-mobile\"
+set "BOSES_PROJECT_DIR=%USERPROFILE%\Downloads\BOSES_BANTAY\Boses_Bantay_App\"
 if exist "%BOSES_PROJECT_DIR%services\chatbot\rag-bot\start_all.py" goto project_found
 echo Cannot find the Boses Bantay project folder.
 echo Expected: "%BOSES_PROJECT_DIR%"

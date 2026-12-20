@@ -159,10 +159,10 @@ class WindowFlowTests(unittest.TestCase):
 
 class SpaceTests(unittest.TestCase):
     def test_a_new_computer_counts_tools_libraries_models_and_caches(self):
-        need = gui.space_needed({'ollama', 'ngrok', 'ffmpeg', 'packages'}, True, ['qwen3:4b', 'nomic-embed-text', 'large-v3'])
+        need = gui.space_needed({'ollama', 'ngrok', 'packages'}, True, ['qwen3:4b', 'nomic-embed-text', 'large-v3'])
         self.assertEqual(need['total'], need['system'] + need['folder'])
         self.assertEqual(need['folder'], 2660 + 2382 + 262 + 2948)
-        self.assertEqual(need['system'], 3472 + 24 + 674 + 1950 + 10 + 252 + 1450)
+        self.assertEqual(need['system'], 3472 + 24 + 1950 + 10 + 1450)
         self.assertLess(need['total'] / 1024, 16)  # the figure the agreement promises
 
     def test_what_is_already_installed_is_not_counted(self):

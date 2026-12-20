@@ -7,9 +7,9 @@ Never use computer use / screen control unless the user explicitly asks.
 ## The three parts
 - Mobile app (this repo): Expo app plus the local Services App under `services/chatbot/rag-bot/`.
   Branch `feature/redundant-services` (pushed to `pedqtt/Boses_Bantay_App`).
-- Web Admin (separate repo): `C:\Users\Paul Braganza\OneDrive\Documents\ChatGPT\NEW BOSES BANTAY\BosesBantay-Web-Admin`,
+- Web Admin (separate repo): `..\BosesBantay-Web-Admin` (sibling folder),
   React/Vite, remote `Alttabs25/BosesBantay-Web-Admin`, branch `feature/computer-registry` (pushed). Add it with `/add-dir`.
-- Whisper worker (separate folder, read-only for Claude): `C:\Users\Paul Braganza\Downloads\BOSES BANTAY\whisper-server`.
+- Whisper worker (separate folder, read-only for Claude): `..\whisper-server` (sibling folder).
 - Supabase project id `biaqsosjorxklbtptdqy`. Shared config file: `..\.env` next to this repo (public URL and anon key only are used by tools).
 
 ## Goal and design (done through Phase 4)

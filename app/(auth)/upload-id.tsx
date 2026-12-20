@@ -68,12 +68,12 @@ export default function UploadIdScreen() {
   // 3. Upload to Supabase and Update Profile Status
   async function handleSubmit() {
     if (!imageUri) {
-      Alert.alert("Kulang ang larawan", "Kumuha po muna ng larawan ng inyong Barangay ID.");
+      Alert.alert("Kulang ang larawan", "Kumuha po muna ng larawan ng inyong QC ID.");
       return;
     }
 
     if (!idNumber.trim()) {
-      Alert.alert("Kulang ang numero ng ID", "Ilagay po ang numero ng ID na nakalimbag sa inyong Barangay ID.");
+      Alert.alert("Kulang ang numero ng ID", "Ilagay po ang numero ng ID na nakalimbag sa inyong QC ID.");
       return;
     }
 
@@ -142,17 +142,17 @@ export default function UploadIdScreen() {
       <ScreenBackground scrollY={authScroll.scrollY}>
       <KeyboardAwareScrollView ref={authScroll.ref} onScroll={authScroll.onScroll} scrollEventThrottle={16} style={{ flex: 1 }} keyboardShouldPersistTaps="handled" bottomOffset={24} contentContainerStyle={authContent({ flexGrow: 1, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 32 })}>
           <Text variant="screenTitle" className="text-[24px] font-bold text-[#0B1B4D] tracking-tight mb-1.5">
-            I-verify ang Barangay ID
+            I-verify ang QC ID
           </Text>
           <Text className="text-[15px] text-ink-soft leading-7">
             Bago po kayo makapag-file ng blotter report o reklamo, kailangan muna naming
-            i-verify na tunay kayong residente na may Barangay ID. Susuriin ito ng aming
+            i-verify na tunay kayong residente na may QC ID. Susuriin ito ng aming
             staff bago aprubahan ang inyong account. Hindi po ito paghingi ng bagong ID,
             para lamang kumpirmahin ang ID na mayroon na kayo.
           </Text>
           <AuthDivider />
 
-          <SectionLabel>Larawan ng Barangay ID</SectionLabel>
+          <SectionLabel>Larawan ng QC ID</SectionLabel>
           <Card className="p-4 mb-8">
             <View
               className="w-full bg-gray-50 rounded-2xl items-center justify-center overflow-hidden mb-4"
@@ -176,7 +176,7 @@ export default function UploadIdScreen() {
           <SectionLabel>Detalye ng ID</SectionLabel>
           <Card className="p-4 mb-10">
             <Text className="text-[12px] font-semibold text-ink-faint mb-2 uppercase tracking-wider">
-              Numero ng Barangay ID
+              Numero ng QC ID
             </Text>
             <TextInput
               value={idNumber}

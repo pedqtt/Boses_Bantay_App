@@ -13,6 +13,13 @@ if not defined PYEXE (
   if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" set "PYEXE=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
 )
 
+rem No winget, or it failed: use the installer from python.org (this user only, no administrator).
+if not defined PYEXE (
+  echo Downloading Python from python.org...
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; $f=Join-Path $env:TEMP 'bb-python-setup.exe'; Invoke-WebRequest -UseBasicParsing 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' -OutFile $f; Start-Process $f -ArgumentList '/quiet','InstallAllUsers=0','Include_launcher=0' -Wait; Remove-Item $f"
+  if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" set "PYEXE=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+)
+
 if not defined PYEXE (
   echo.
   echo Could not install Python automatically.

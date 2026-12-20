@@ -14,7 +14,7 @@ file contains a private value.
 ## Install on a new computer
 
 1. Unzip, double-click `Setup-BosesBantay.cmd`.
-2. It installs Ollama, Ngrok and FFmpeg (winget), creates the Python
+2. It installs Ollama and Ngrok (winget), creates the Python
    environments, writes the local `.env`, downloads the AI models and creates the
    desktop shortcut `Boses Bantay Services`.
 3. Enter the one-time code from Web Admin > Services > Computers > Add computer

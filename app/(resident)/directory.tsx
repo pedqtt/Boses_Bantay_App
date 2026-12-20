@@ -2,18 +2,21 @@ import { liveDataCache } from "@/lib/live-data-cache";
 import { useFocusEffect } from "expo-router";
 import { useNavbarScroll } from "@/lib/navbar-scroll";
 import { Text, TextInput } from "@/components/AppText";
-import { useCallback, useMemo, useRef, useState } from "react";
-import { View, ScrollView, Pressable, ActivityIndicator, RefreshControl } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { Children, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Animated, View, Pressable, ActivityIndicator, StyleSheet } from "react-native";
+import { useAuth } from "@/lib/auth-context";
+import { ReportNotifications } from "@/components/reports/ReportNotifications";
+import { BlueHeaderScreen } from "@/components/BlueHeaderScreen";
+import { homeStyles } from "@/components/home/homeStyles";
 import { Ionicons } from "@/components/AppIcon";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
-import { ScreenBackground } from "@/components/ScreenBackground";
 import { DirectoryContactCard, PrimaryDirectoryHotline, type DirectoryContact } from "@/components/directory/DirectoryContactCard";
 import { colors } from "@/lib/theme";
 
 // Existing fixed hotline; published barangay contacts remain separate below.
 const QC_HELPLINE: DirectoryContact = { id: "qc-helpline-122", name: "Quezon City Emergency Hotline", role: "", phone: "122", urgent: true };
 type Filter = "all" | "emergency" | "services";
+const TRACK_PADDING = 3;
 export default function DirectoryScreen() {
   const navbarScroll = useNavbarScroll();
   const [contacts, setContacts] = useState<DirectoryContact[]>(() => liveDataCache.directory ?? []);
@@ -53,9 +56,22 @@ export default function DirectoryScreen() {
     const channel = supabase.channel("directory-contacts-live").on("postgres_changes", { event: "*", schema: "public", table: "emergency_contacts" }, () => { void fetchContacts(); }).subscribe();
     return () => { requestId.current++; void supabase.removeChannel(channel); };
   }, [fetchContacts]));
+  const [searching, setSearching] = useState(false);
+  // The thumb of the filter bar glides to the chosen category.
+  const [trackWidth, setTrackWidth] = useState(0);
+  const thumb = useRef(new Animated.Value(0)).current;
+  // The bell reads the notifications Home has already loaded.
+  const { profile } = useAuth();
+  const owner = profile?.id ?? "";
+  const account = liveDataCache.accounts.get(owner);
   const categories: { id: Filter; label: string }[] = [
     { id: "all", label: "Lahat" }, { id: "emergency", label: "Emergency" }, { id: "services", label: "Serbisyo" },
   ];
+  const segmentWidth = Math.max(0, (trackWidth - 2 * TRACK_PADDING) / categories.length);
+  const selected = categories.findIndex(category => category.id === filter);
+  useEffect(() => {
+    Animated.spring(thumb, { toValue: selected, useNativeDriver: true, speed: 18, bounciness: 4 }).start();
+  }, [selected, thumb]);
   const filtered = useMemo(() => {
     const text = query.trim().toLowerCase();
     const digits = text.replace(/[^0-9+]/g, "");
@@ -64,39 +80,59 @@ export default function DirectoryScreen() {
   }, [contacts, query, filter]);
   const urgent = filtered.filter(contact => contact.urgent);
   const routine = filtered.filter(contact => !contact.urgent);
-  return <SafeAreaView className="flex-1" edges={["top"]} style={{ backgroundColor: "#FFFFFF" }}>
-    <ScreenBackground backgroundColor={colors.residentBackground}>
-      <View style={{ backgroundColor: "#FFFFFF", paddingHorizontal: 20, paddingTop: 14, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: "#E5E7EB" }}>
-        <Text variant="screenTitle" accessibilityRole="header" className="text-[24px] leading-8 font-semibold text-ink tracking-tight" style={{ marginBottom: 12 }}>Directory</Text>
-        <View className="flex-row items-center rounded-xl pl-3 pr-1" style={{ backgroundColor: "#F3F5FA", minHeight: 46 }}>
-          <Ionicons name="search-outline" size={18} color={colors.onSurfaceVariant} />
-          <TextInput accessibilityLabel="Hanapin ang contact o serbisyo" value={query} onChangeText={setQuery} placeholder="Sino ang tatawagan?" placeholderTextColor={colors.outline} returnKeyType="search" autoCorrect={false} className="flex-1 text-[14px] text-ink px-3 py-3" />
-          {query ? <Pressable accessibilityRole="button" accessibilityLabel="Burahin ang paghahanap" onPress={() => setQuery("")} style={{ padding: 12 }}><Ionicons name="close-circle" size={18} color={colors.outline} /></Pressable> : null}
+  return <ReportNotifications owner={owner} reports={account?.reports ?? []} notices={account?.notices ?? []} loading={false} error="" partial={false} refresh={() => {}}>{({ bell }) => <BlueHeaderScreen title="Directory" bell={bell}
+    refreshing={refreshing} onRefresh={() => { void fetchContacts(true); }} onScroll={navbarScroll.onScroll} onScrollBeginDrag={navbarScroll.onScrollBeginDrag} bottomPadding={navbarScroll.bottomPadding}>
+        <View style={[st.search, searching && st.searchOn]}>
+          <Ionicons name="search-outline" size={18} color={searching ? colors.primary : "#64748B"} />
+          <TextInput accessibilityLabel="Hanapin ang contact o serbisyo" value={query} onChangeText={setQuery} placeholder="Maghanap ng pangalan o numero" placeholderTextColor={colors.outline} returnKeyType="search" autoCorrect={false} onFocus={() => setSearching(true)} onBlur={() => setSearching(false)} style={st.input} />
+          {query ? <Pressable accessibilityRole="button" accessibilityLabel="Burahin ang paghahanap" onPress={() => setQuery("")} style={st.clear}><Ionicons name="close-circle" size={18} color={colors.outline} /></Pressable> : null}
         </View>
-        <View className="flex-row" style={{ gap: 8, marginTop: 10 }}>{categories.map(category => <Pressable key={category.id} accessibilityRole="button" accessibilityState={{ selected: filter === category.id }} onPress={() => setFilter(category.id)} className="flex-1 items-center justify-center rounded-lg active:opacity-70" style={{ minHeight: 40, backgroundColor: filter === category.id ? colors.residentSelected : "white" }}><Text style={{ fontSize: 12, lineHeight: 18, fontWeight: filter === category.id ? "600" : "400", color: filter === category.id ? colors.primary : colors.onSurfaceVariant }}>{category.label}</Text></Pressable>)}</View>
-      </View>
-      <ScrollView onScroll={navbarScroll.onScroll} onScrollBeginDrag={navbarScroll.onScrollBeginDrag} scrollEventThrottle={16} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: navbarScroll.bottomPadding }} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { void fetchContacts(true); }} tintColor={colors.primary} />}>
+        <View style={st.filters} onLayout={event => setTrackWidth(event.nativeEvent.layout.width)}>
+          {segmentWidth > 0 && <Animated.View pointerEvents="none" style={[st.thumb, { width: segmentWidth, transform: [{ translateX: Animated.multiply(thumb, segmentWidth) }] }]} />}
+          {categories.map(category => <Pressable key={category.id} accessibilityRole="button" accessibilityState={{ selected: filter === category.id }} onPress={() => setFilter(category.id)} style={st.filter}><Text style={[st.filterText, filter === category.id && st.filterTextOn]}>{category.label}</Text></Pressable>)}
+        </View>
         <PrimaryDirectoryHotline contact={QC_HELPLINE} />
-        {loadError && <View className="bg-white border border-gray-200 rounded-2xl p-5 mb-5"><Text accessibilityRole="alert" className="text-[14px] leading-6 text-ink-soft">{loadError}</Text>{contacts.length > 0 && <Text className="text-[12px] text-ink-soft leading-5 mt-1">Ang huling na-load na contacts ang ipinapakita.</Text>}<Pressable accessibilityRole="button" onPress={() => { void fetchContacts(true); }} className="self-start bg-brand-50 rounded-xl px-4 py-3 mt-3"><Text className="text-brand font-semibold text-[13px]">Subukan muli</Text></Pressable></View>}
-        {loading ? <View className="items-center py-9"><ActivityIndicator color={colors.primary} /><Text className="text-[13px] text-ink-soft mt-3">Kinukuha ang directory...</Text></View> : !filtered.length && !loadError ? <View className="bg-white border border-gray-200 rounded-[20px] p-7 items-center"><View className="bg-brand-50 rounded-2xl p-4"><Ionicons name={contacts.length ? "search-outline" : "call-outline"} size={28} color={colors.primary} /></View><Text className="text-[16px] font-semibold text-ink mt-4 text-center">{contacts.length ? "Walang tumugmang contact" : "Wala pang nakatalang contact"}</Text><Text className="text-[13px] leading-6 text-ink-soft text-center mt-2">{contacts.length ? "Subukan ang ibang keyword o ipakita lahat ng contact." : "Dito lalabas ang mga contact na inilathala ng barangay."}</Text>{contacts.length > 0 && <Pressable accessibilityRole="button" onPress={() => { setQuery(""); setFilter("all"); }} className="bg-brand-50 rounded-xl px-4 py-3 mt-4"><Text className="text-brand text-[13px] font-semibold">Ipakita lahat</Text></Pressable>}</View> : <View>
-          {urgent.length > 0 && <ContactSection title="Emergency contacts" count={urgent.length} urgent>{urgent.map(contact => <DirectoryContactCard key={contact.id} contact={contact} />)}</ContactSection>}
-          {routine.length > 0 && <ContactSection title="Barangay services" count={routine.length}>{routine.map(contact => <DirectoryContactCard key={contact.id} contact={contact} />)}</ContactSection>}
+        {loadError && <View style={st.panel}><Text accessibilityRole="alert" style={st.panelText}>{loadError}</Text>{contacts.length > 0 && <Text style={st.panelNote}>Ang huling na-load na contacts ang ipinapakita.</Text>}<Pressable accessibilityRole="button" onPress={() => { void fetchContacts(true); }} style={st.panelButton}><Text style={homeStyles.linkText}>Subukan muli</Text></Pressable></View>}
+        {loading ? <View style={st.loading}><ActivityIndicator color={colors.primary} /><Text style={st.panelNote}>Kinukuha ang directory...</Text></View> : !filtered.length && !loadError ? <View style={st.panel}><Text style={st.panelTitle}>{contacts.length ? "Walang tumugmang contact" : "Wala pang nakatalang contact"}</Text><Text style={st.panelText}>{contacts.length ? "Subukan ang ibang keyword o ipakita lahat ng contact." : "Dito lalabas ang mga contact na inilathala ng barangay."}</Text>{contacts.length > 0 && <Pressable accessibilityRole="button" onPress={() => { setQuery(""); setFilter("all"); }} style={st.panelButton}><Text style={homeStyles.linkText}>Ipakita lahat</Text></Pressable>}</View> : <View>
+          {urgent.length > 0 && <ContactSection title="Emergency" count={urgent.length}>{urgent.map(contact => <DirectoryContactCard key={contact.id} contact={contact} />)}</ContactSection>}
+          {routine.length > 0 && <ContactSection title="Serbisyo ng barangay" count={routine.length}>{routine.map(contact => <DirectoryContactCard key={contact.id} contact={contact} />)}</ContactSection>}
         </View>}
-      </ScrollView>
-    </ScreenBackground>
-  </SafeAreaView>;
+  </BlueHeaderScreen>}</ReportNotifications>;
 }
-function ContactSection({ title, count, urgent = false, children }: { title: string; count: number; urgent?: boolean; children: import("react").ReactNode }) {
-  const accent = urgent ? colors.error : colors.primary;
-  const tint = urgent ? colors.errorContainer : colors.residentTint;
-  return <View className="mb-5">
-    <View className="flex-row items-center mb-2.5" style={{ gap: 8 }}>
-      <Text accessibilityRole="header" style={{ flex: 1, fontSize: 13, lineHeight: 20, fontWeight: "600", color: accent }}>{title}</Text>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 9, backgroundColor: tint }}>
-        <Text style={{ color: accent, fontSize: 12, lineHeight: 17, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{count}</Text>
-        <Text style={{ color: accent, fontSize: 10, lineHeight: 17 }}>contact{count === 1 ? "" : "s"}</Text>
-      </View>
+function ContactSection({ title, count, children }: { title: string; count: number; children: import("react").ReactNode }) {
+  return <View style={st.section}>
+    {/* Same hairline that separates the sections on Home */}
+    <View style={st.rule} />
+    <View style={st.heading}>
+      <Text accessibilityRole="header" style={[homeStyles.sectionTitle, { flex: 1 }]}>{title}</Text>
+      {/* Same pill as Home's "Tingnan lahat"; it only shows the count, so it is not a button */}
+      <View style={st.countPill}><Text style={st.countText}>{count} contact{count === 1 ? "" : "s"}</Text></View>
     </View>
-    <View style={{ gap: 8 }}>{children}</View>
+    {/* One card per section with hairline dividers, like the reports list on Home */}
+    <View style={st.group}>{Children.map(children, (child, index) => <View style={index > 0 && homeStyles.divider}>{child}</View>)}</View>
   </View>;
 }
+const st = StyleSheet.create({
+  // Flat until in use, then outlined in navy.
+  search: { flexDirection: "row", alignItems: "center", minHeight: 46, paddingLeft: 14, paddingRight: 2, borderRadius: 14, borderWidth: 1.5, borderColor: "#E3E8F2", backgroundColor: "#FFFFFF" },
+  searchOn: { borderColor: "#021C84" },
+  clear: { padding: 10 },
+  input: { flex: 1, fontSize: 14, color: colors.onSurface, paddingHorizontal: 10, paddingVertical: 8 },
+  filters: { flexDirection: "row", marginTop: 10, marginBottom: 14, padding: TRACK_PADDING, borderRadius: 14, backgroundColor: "#ECEFF6" },
+  thumb: { position: "absolute", top: TRACK_PADDING, bottom: TRACK_PADDING, left: TRACK_PADDING, borderRadius: 11, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#DDE3EF" },
+  filter: { flex: 1, minHeight: 34, alignItems: "center", justifyContent: "center" },
+  filterText: { fontSize: 13, lineHeight: 18, fontWeight: "500", color: "#64748B" },
+  filterTextOn: { fontWeight: "700", color: "#021C84" },
+  section: { marginBottom: 20 },
+  rule: { height: StyleSheet.hairlineWidth, backgroundColor: "#D9E0EC", marginBottom: 20 },
+  heading: { ...homeStyles.sectionHeading, marginBottom: 8, minHeight: 0 },
+  countPill: { ...homeStyles.link, minHeight: 26, paddingLeft: 10, paddingRight: 10, borderRadius: 13 },
+  countText: { ...homeStyles.linkText, fontSize: 12, lineHeight: 16 },
+  group: { ...homeStyles.card, borderRadius: 16, overflow: "hidden" },
+  panel: { ...homeStyles.card, alignItems: "center", gap: 8, padding: 24, marginBottom: 20 },
+  panelTitle: { fontSize: 16, lineHeight: 22, fontWeight: "600", color: "#172033", textAlign: "center" },
+  panelText: { fontSize: 13, lineHeight: 21, color: "#64748B", textAlign: "center" },
+  panelNote: { fontSize: 12, lineHeight: 18, color: "#64748B", textAlign: "center" },
+  panelButton: { ...homeStyles.link, marginTop: 6, paddingHorizontal: 16 },
+  loading: { alignItems: "center", gap: 10, paddingVertical: 36 },
+});
