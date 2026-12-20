@@ -85,6 +85,13 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual((self.bot / 'mobile_api.py').read_text(), 'OLD API')
         self.assertEqual(app_update.installed_version(self.root), '20260101000000')
 
+    def test_no_published_update_says_so(self):
+        from urllib.error import HTTPError
+        def missing(request, timeout=0): raise HTTPError(request.full_url, 404, 'Not Found', {}, None)
+        with self.assertRaises(app_update.UpdateError) as ctx:
+            app_update.check(missing, self.root)
+        self.assertIn('No update has been published', str(ctx.exception))
+
     def test_network_failure_is_a_plain_message(self):
         def broken(request, timeout=0): raise OSError('offline')
         with self.assertRaises(app_update.UpdateError) as ctx:

@@ -14,6 +14,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 RELEASE_BASE = 'https://github.com/pedqtt/Boses_Bantay_App/releases/download/host-latest/'
@@ -51,6 +52,10 @@ def _get(url, limit, opener=urlopen):
     try:
         with opener(Request(url, headers={'User-Agent': 'BosesBantay-ServicesApp'}), timeout=30) as response:
             data = response.read(limit + 1)
+    except HTTPError as error:
+        if error.code == 404:
+            raise UpdateError('No update has been published yet. Nothing to install.') from error
+        raise UpdateError(f'The update server answered with an error ({error.code}). Try again later.') from error
     except Exception as error:
         raise UpdateError('Could not reach the update server. Check the internet connection and try again.') from error
     if len(data) > limit:
