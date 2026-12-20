@@ -3,6 +3,10 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from chat import retrieve, stream_answer, ChatFailure, UNKNOWN
+import config
+config.INDEX_FORMAT = 'v1'  # these suites exercise the original rag_documents search; v2 is covered in test_kb_retrieval.py
+config.REGENERATE_ON_VALIDATION = True  # these suites cover the optional regenerate-on-validation path
+config.PLAIN_ANSWERS = False  # and the JSON answer path; plain answers are covered by test_plain_answer.py
 
 
 def payload(answer='The fictional fee is PHP 200 [1].', kind='answer', steps=None, language='english'):

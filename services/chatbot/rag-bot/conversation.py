@@ -64,7 +64,7 @@ def route_message(question, models, history=None):
                                messages=[{'role': 'system', 'content': ROUTER_PROMPT},
                                          {'role': 'user', 'content': json.dumps({'message': question,
                                                                                'history': clean_history(history)}, ensure_ascii=False)}],
-                               options={'temperature': 0, 'num_ctx': 8192, 'num_predict': 350}, keep_alive='2m')
+                               options={'temperature': 0, 'num_ctx': config.CHAT_NUM_CTX, 'num_predict': 350}, keep_alive=config.CHAT_KEEP_ALIVE)
         if response.done_reason not in (None, 'stop'):
             raise ValueError('incomplete_route')
         result = json.loads(response.message.content)
@@ -128,7 +128,7 @@ def topic_events(passages, models, language, focus=None):
                 'When a focus question is supplied, prefer topics related to that question; do not pretend the missing requested detail is documented. '
                 'Choose diverse topics and sources where possible. Use short topic names or noun phrases, not full sentences, rules, absence claims or policy quotations. Each phrase must be 3 to 60 characters and at most eight words, copied from its cited passage.'},
                 {'role': 'user', 'content': json.dumps({'focus_question': focus, 'passages': [{'passage': p.number, 'content': p.content} for p in passages]})}],
-            options={'temperature': 0, 'num_ctx': 8192, 'num_predict': 350}, keep_alive='0s')
+            options={'temperature': 0, 'num_ctx': config.CHAT_NUM_CTX, 'num_predict': 350}, keep_alive=config.CHAT_KEEP_ALIVE)
         if response.done_reason not in (None, 'stop'):
             raise ValueError('incomplete_topics')
         topics = json.loads(response.message.content)['topics']

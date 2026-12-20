@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 import json
 from pathlib import Path
+import os
 import re
 import unicodedata
 import time
@@ -384,7 +385,13 @@ def handle_message(message, state, kb=None):
     specific = explicit_question or (detail_in_question and len(text.split()) > 1)
     if whole_categories and text in aliases(whole_categories[0]):
         specific = False
-    if specific and not topic_matches and category_mentions:
+    # Flexible chat: a real question or sentence that would only reach a topic menu
+    # goes to retrieval and the model instead. Menu commands, numbers, exact topic and
+    # detail picks, follow-ups and out-of-scope requests keep their existing paths.
+    # Set BB_FREE_CHAT=0 to restore the menu-first behaviour.
+    free_ask = (os.getenv('BB_FREE_CHAT', '1').strip() != '0' and intent in {'in_scope_question', 'ambiguous'}
+                and ('?' in message or len(text.split()) >= 2))  # two or more words search the documents first; a single vague word still offers choices
+    if specific and not topic_matches and category_mentions and not free_ask:
         push(state)
         category = category_mentions[0]
         state.current_step, state.selected_category, state.selected_topic = 'topics', category['id'], None
@@ -394,6 +401,12 @@ def handle_message(message, state, kb=None):
         chosen_topic = topic_matches[0] if topic_matches else topic
         chosen_category = next((c for c,t in all_topics if chosen_topic and t['id'] == chosen_topic['id']), None)
         return answer_decision(message, state, kb, chosen_topic, detail=detail_in_question[0] if detail_in_question else None, direct=True, category=chosen_category)
+
+    if free_ask:
+        # Search answers it. A recognised topic is only remembered so follow-ups ("how much?") know what it is about.
+        chosen_topic = topic or (topic_matches[0] if topic_matches else None)
+        chosen_category = category or next((c for c, t in all_topics if chosen_topic and t['id'] == chosen_topic['id']), None)
+        return answer_decision(message, state, kb, topic=chosen_topic, direct=True, category=chosen_category, intent='in_scope_question')
 
     if whole_categories:
         push(state); category = whole_categories[0]

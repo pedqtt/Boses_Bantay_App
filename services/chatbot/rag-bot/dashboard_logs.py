@@ -21,6 +21,7 @@ class DashboardLogs:
             'api':['control-api.log','startup-mobile-api.log','mobile-api.log','mobile-api-error.log','chat-runtime.log','chat-runtime.log.1','chat-runtime.log.2'],
             'ngrok':['control-ngrok.log','ngrok-agent.log'],
             'whisper':['control-whisper.log','startup-whisper.log'],
+            'docs':['control-docs.log'],
             'ollama':['control-ollama.log','startup-ollama.log'],
             'panel':['control-dashboard.log','service-control.log'],
         }

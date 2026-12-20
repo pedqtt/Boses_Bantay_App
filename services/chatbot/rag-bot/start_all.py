@@ -86,6 +86,7 @@ def ensure_voice(environment, key):
     env = os.environ.copy()
     env['WHISPER_API_KEY'] = environment.get('VOICE_UPSTREAM_API_KEY') or key
     env['OLLAMA_MODEL'] = environment.get('VOICE_LLM_MODEL') or 'qwen3:8b'
+    env['OLLAMA_KEEP_ALIVE'] = environment.get('CHAT_KEEP_ALIVE') or '20m'
     # Existing local model cache avoids a model download during startup.
     env['HF_HUB_OFFLINE'] = '1'
     for name in ['WHISPER_MODEL','WHISPER_DEVICE','WHISPER_COMPUTE_TYPE','WHISPER_LANGUAGE']:
@@ -101,6 +102,9 @@ def main():
     parser.add_argument('--check', action='store_true', help='Check setup without starting services or changing files.')
     parser.add_argument('--tunnel', action='store_true', help='Use an Expo tunnel on port 8082 to bypass LAN bundle-download failures.')
     args = parser.parse_args()
+    env_file = shared_env_path()
+    if not env_file.is_file():
+        raise RuntimeError('The shared settings file was not found: ' + str(env_file) + '. It should sit one folder above Boses_Bantay_App. To use another place, set BOSES_BANTAY_ENV_FILE.')
     shared_values = dotenv_values(shared_env_path())
     backend_env = normalize_values(shared_values, dotenv_values(BACKEND / '.env'), dotenv_values(PROJECT / '.env'))
     mobile_env = backend_env
@@ -156,7 +160,20 @@ def main():
     missing = [name for name in required_models
                if name not in installed and name + ':latest' not in installed]
     if missing:
-        raise RuntimeError('Missing Ollama models. Run: ' + ' and '.join('ollama pull ' + name for name in missing))
+        hint = ''
+        for other in ('http://127.0.0.1:11435', 'http://127.0.0.1:11434'):
+            if other == host:
+                continue
+            other_tags = read_url(other + '/api/tags')
+            if other_tags:
+                try:
+                    names = {m['name'] for m in json.loads(other_tags)['models']}
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if all(n in names or n + ':latest' in names for n in missing):
+                    hint = ' The models you need ARE on ' + other + '. Set BB_OLLAMA_HOST=' + other + ' in the shared settings file.'
+                    break
+        raise RuntimeError('The AI server at ' + host + ' is missing: ' + ', '.join(missing) + '. Install with: ' + ' and '.join('ollama pull ' + name for name in missing) + '.' + hint)
 
     ensure_voice(backend_env, key)
 

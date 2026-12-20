@@ -6,6 +6,9 @@ from unittest.mock import MagicMock, patch
 from pydantic import ValidationError
 from guide_schema import GeneratedResponse, GuideStep, validate_guide, CAUTION, FRIENDLY_ERROR
 from chat import Passage, stream_passages
+import config
+config.REGENERATE_ON_VALIDATION = True  # these suites cover the optional regenerate-on-validation path
+config.PLAIN_ANSWERS = False  # and the JSON answer path; plain answers are covered by test_plain_answer.py
 
 
 def response(kind='guide', language='english', steps=None):

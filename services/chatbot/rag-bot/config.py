@@ -14,7 +14,7 @@ CHAT_MODEL = os.getenv("CHAT_MODEL", "qwen3:4b")
 CHAT_THINK = False
 CHAT_KEEP_ALIVE = os.getenv("CHAT_KEEP_ALIVE", "20m")
 CHAT_NUM_CTX = max(2048, min(16384, int(os.getenv("CHAT_NUM_CTX", "6144"))))
-CHAT_CONCISE_NUM_PREDICT = max(128, min(768, int(os.getenv("CHAT_CONCISE_NUM_PREDICT", "320"))))
+CHAT_CONCISE_NUM_PREDICT = max(128, min(768, int(os.getenv("CHAT_CONCISE_NUM_PREDICT", "420"))))
 EMBED_MODEL = os.getenv("CHAT_EMBED_MODEL", "nomic-embed-text")
 EMBED_DIMENSIONS = 768
 QUERY_EMBED_MODEL = EMBED_MODEL
@@ -28,6 +28,8 @@ DOCS_DIR = ROOT / "docs"
 DOCUMENTS_TABLE = "rag_documents"
 MATCH_FUNCTION = "match_rag_documents"
 KNOWLEDGE_INDEX = "rag_documents"
+# v1 = rag_documents (today). v2 = versioned kb_ tables searched by kb_search. Switch per computer; v1 is the instant rollback.
+INDEX_FORMAT = os.getenv("INDEX_FORMAT", "v2").strip().lower()
 
 
 def validate_supabase():
@@ -49,3 +51,14 @@ EMBED_KEEP_ALIVE = os.getenv("EMBED_KEEP_ALIVE", "30m")
 EMBED_BATCH_SIZE = max(1, min(64, int(os.getenv("EMBED_BATCH_SIZE", "16"))))
 QUERY_CACHE_SIZE = max(0, min(1024, int(os.getenv("QUERY_CACHE_SIZE", "256"))))
 QUERY_CACHE_TTL = max(0, min(3600, int(os.getenv("QUERY_CACHE_TTL", "1800"))))
+# Citation slips are repaired in code; a second full generation is off by default.
+REGENERATE_ON_VALIDATION = os.getenv('REGENERATE_ON_VALIDATION', '0').strip() == '1'
+# Optional local multilingual reranker (reranker.py), off by default: RERANK=1 turns it on.
+# Measured on this laptop's CPU it added about 1-1.6 s per question without a consistent accuracy gain.
+RERANK_CANDIDATES = max(4, min(40, int(os.getenv('RERANK_CANDIDATES', '8'))))
+RERANK_MIN = float(os.getenv('RERANK_MIN', '0.15'))   # best passage below this: answer "not documented"
+RERANK_KEEP = float(os.getenv('RERANK_KEEP', '0.02'))  # individual passages below this are dropped
+# Concise answers as plain text with token streaming (plain_answer.py). PLAIN_ANSWERS=0 restores the JSON claims path.
+PLAIN_ANSWERS = os.getenv('PLAIN_ANSWERS', '1').strip() != '0'
+# Step-by-step guides as plain numbered text with token streaming too. PLAIN_GUIDES=0 restores the JSON guide path.
+PLAIN_GUIDES = os.getenv('PLAIN_GUIDES', '1').strip() != '0'

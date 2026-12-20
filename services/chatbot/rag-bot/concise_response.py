@@ -37,11 +37,11 @@ class ClaimStreamParser:
 
     def feed(self, chunk):
         self.buffer += chunk
-        match = re.match(r'\s*\{\s*"kind"\s*:\s*"(answer|missing_information|refusal)"', self.buffer)
+        match = re.match(self.KIND_PATTERN, self.buffer)
         if match:
             self.kind = match.group(1)
         if self.array_start is None:
-            match = re.search(r'"claims"\s*:\s*\[', self.buffer)
+            match = re.search(self.ARRAY_PATTERN, self.buffer)
             if not match:
                 return []
             self.array_start = match.end()
@@ -76,15 +76,53 @@ class ClaimStreamParser:
                     raw = self.buffer[self.object_start:self.scan]
                     self.object_start = None
                     try:
-                        self.pending.append(Claim.model_validate_json(raw, strict=True))
+                        self.pending.append(self.parse_item(raw))
                     except Exception:
                         # The final structured-output validator will repair or
                         # reject malformed output; never stream a bad object.
                         continue
-        if self.kind != 'answer':
+        if self.kind != self.STREAM_KIND:
             return []
         ready, self.pending = self.pending, []
-        return [render_claim_text(claim, self.passages) for claim in ready]
+        out = []
+        for item in ready:
+            text = self.render_item(item)
+            if text:
+                out.append(text)
+        return out
+
+    KIND_PATTERN = r'\s*\{\s*"kind"\s*:\s*"(answer|missing_information|refusal)"'
+    ARRAY_PATTERN = r'"claims"\s*:\s*\['
+    STREAM_KIND = 'answer'
+
+    def parse_item(self, raw):
+        return Claim.model_validate_json(raw, strict=True)
+
+    def render_item(self, item):
+        return render_claim_text(item, self.passages)
+
+
+class GuideStepStreamParser(ClaimStreamParser):
+    """Stream completed guide steps early; the full guide is still validated and may reset."""
+    KIND_PATTERN = r'\s*\{\s*"kind"\s*:\s*"(guide)"'
+    ARRAY_PATTERN = r'"steps"\s*:\s*\['
+    STREAM_KIND = 'guide'
+
+    def parse_item(self, raw):
+        data = json.loads(raw)
+        number, action = data.get('step_number'), data.get('action')
+        if not isinstance(number, int) or isinstance(number, bool) or not isinstance(action, str):
+            raise ValueError('bad step')
+        return number, action
+
+    def render_item(self, item):
+        number, action = item
+        allowed = {p.number for p in self.passages}
+        markers = {int(n) for n in re.findall(r'\[(\d+)\]', action)}
+        if getattr(self, 'halted', False) or not action.strip() or not markers or not markers <= allowed:
+            self.halted = True  # never show an uncited step early, nor anything after it
+            return ''
+        return f'{number}. {action.strip()}'
 
 
 def render_claim_text(claim, passages):
@@ -98,10 +136,13 @@ def render_claim_text(claim, passages):
     return ' '.join(sentence + ' ' + markers for sentence in re.split(r'(?<=[.!?])\s+', text) if sentence)
 
 
-def render_claims(raw,passages,language):
+def render_claims(raw,passages,language,question=None):
     reply=ConciseReply.model_validate_json(raw,strict=True)
     if reply.kind not in {'answer','missing_information','refusal'}:
         raise ValueError('Invalid answer kind')
+    if reply.kind=='missing_information' and reply.claims:
+        # The model wrote supported claims, so this is a partial answer, not a refusal to answer.
+        reply=reply.model_copy(update={'kind':'answer'})
     mapping={p.source_id:p.number for p in passages}
     used=[]
     def render(claim):

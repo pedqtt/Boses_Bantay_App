@@ -1,0 +1,103 @@
+"""Stage 3: find the document title and its sections."""
+import re
+from dataclasses import dataclass, field
+
+HEADING_PATTERNS = (
+    re.compile(r'^(Section\s+\d+[A-Za-z]?\.?\s*[^\n]{0,80})$', re.I),
+    re.compile(r'^(\d{1,2}\.\s+[A-Z][A-Z0-9/&,\- ]{2,60})(?:\s+(?=[A-Z][a-z])|$)'),
+    re.compile(r'^(Annex\s+[A-Z0-9]+\.?\s*[^\n]{0,80})$', re.I),
+    re.compile(r'^(IMPORTANT NOTICE|Process Flow at a Glance|NOW, THEREFORE[^\n]{0,80})$', re.I),
+    re.compile(r'^(Article\s+[IVXLC\d]+\.?\s*[^\n]{0,80})$', re.I),
+)
+BOILERPLATE = re.compile(r'\b(office of the sangguniang|republic of the philippines|separability|repealing clause|effectivity|certified correct|attested|enacted this|whereas|'
+                         r'signature|received by|approved by|members.? contribution)\b', re.I)
+SAMPLE = re.compile(r'\b(synthetic|fictional|sample|for (?:rag )?testing|test data|not real)\b', re.I)
+
+
+@dataclass
+class Section:
+    title: str
+    text: str
+    pages: list = field(default_factory=list)
+    boilerplate: bool = False
+
+
+def short_heading(line, next_line):
+    """A short title-like line on its own, followed by body text (plain-text guides)."""
+    words = line.split()
+    return (1 <= len(words) <= 6 and not re.search(r'[.:;,!?]$', line) and line[:1].isupper()
+            and not re.search(r'[:?\u2610(]|not specified', line)
+            and bool(next_line) and len(next_line.split()) > 6)
+
+
+def heading_of(line, next_line):
+    for pattern in HEADING_PATTERNS:
+        match = pattern.match(line)
+        if match:
+            return match.group(1).strip(), line[match.end(1):].strip()
+    if short_heading(line, next_line):
+        return line.strip(), ''
+    left, sep, right = line.partition(':')
+    if (sep and len(left.split()) >= 3 and 1 <= len(right.split()) <= 5 and len(line.split()) <= 9
+            and not line.endswith(('.', '?')) and 'not specified' not in line and len(next_line.split()) > 6):
+        return line.strip(), ''  # "Fictional Barangay Halimbawa: Facility Booking"
+    return None
+
+
+def split_sections(pages, fallback_title):
+    """pages: list of (page_number, cleaned_text). Returns (doc_title, sections)."""
+    sections, current = [], Section('Introduction', '', [])
+    doc_title = None
+    for page, text in pages:
+        lines = [l.strip() for l in text.split('\n')]
+        for i, line in enumerate(lines):
+            if not line:
+                current.text += '\n'
+                continue
+            nxt = next((l for l in lines[i + 1:] if l), '')
+            found = heading_of(line, nxt)
+            if found:
+                title, rest = found
+                if current.text.strip():
+                    sections.append(current)
+                current = Section(title, rest + ('\n' if rest else ''), [page] if page else [])
+                continue
+            if page and page not in current.pages:
+                current.pages.append(page)
+            current.text += line + '\n'
+    if current.text.strip():
+        sections.append(current)
+    for s in sections:
+        s.text = re.sub(r'\n{3,}', '\n\n', s.text).strip()
+        s.boilerplate = (s.title == 'Introduction' and len(s.text) < 200) or bool(BOILERPLATE.search(s.title)) or (s.title.lower().startswith('annex') and s.text.count('(not specified)') >= 3)
+    if sections and sections[0].title == 'Introduction':
+        intro = sections[0].text.split('\n')
+        doc_title = next((l for l in intro if 3 <= len(l.split()) <= 18 and not SAMPLE.fullmatch(l)), None)
+    return usable_title(doc_title, fallback_title), merge_small(sections)
+
+
+def merge_small(sections, minimum=30):
+    """Fold a heading that has almost no text of its own into the next section; keep both titles."""
+    out, carry = [], None
+    for s in sections:
+        if carry:
+            s = Section(carry.title + ' / ' + s.title, (carry.text + '\n' + s.text).strip(),
+                        sorted(set(carry.pages + s.pages)), s.boilerplate and carry.boilerplate)
+            carry = None
+        if len(s.text) < minimum and s is not sections[-1]:
+            carry = s
+            continue
+        out.append(s)
+    if carry:
+        out.append(carry)
+    return out
+
+
+GENERIC_TITLE = re.compile(r'^(synthetic test data|sample\b|test data)', re.I)
+
+
+def usable_title(found, fallback):
+    """A short, real title from the text; otherwise the (prettified) file name."""
+    if found and 2 <= len(found.split()) <= 10 and not GENERIC_TITLE.match(found):
+        return found
+    return fallback

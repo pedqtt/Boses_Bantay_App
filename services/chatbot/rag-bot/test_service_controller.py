@@ -61,4 +61,16 @@ class ServiceControlTests(unittest.TestCase):
             self.assertIn('already running',self.controller.start('api'))
         spawn.assert_not_called()
 
+    def test_document_service_is_matched_with_its_child_and_not_other_servers(self):
+        self.assertIn('docs',self.services)  # the Web Admin folder sits next to this app on this computer
+        root=process(200,0,f'"{BACKEND}/.venv/Scripts/python.exe" C:/x/BosesBantay-Web-Admin/services/document-admin/server.py --rag-root {BACKEND}')
+        child=process(201,200,'C:/Python312/python.exe server.py --rag-root '+str(BACKEND))
+        other=process(202,0,'C:/other/python.exe C:/y/other-tool/server.py --rag-root C:/y')
+        selected=self.controller.targets(self.services['docs'],{'processes':[root,child,other]})
+        self.assertEqual({p['pid'] for p in selected},{200,201})
+
+    def test_document_service_is_hidden_when_the_web_admin_folder_is_missing(self):
+        with patch('service_controller.find_web_admin',return_value=None):
+            self.assertNotIn('docs',{s.id for s in self.controller.services()})
+
 if __name__=='__main__':unittest.main()

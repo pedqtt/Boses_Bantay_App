@@ -425,6 +425,16 @@ def main():
     voice = VoiceGateway(os.environ.get('VOICE_UPSTREAM_URL','http://127.0.0.1:8000'), voice_key) if voice_key else None
     origins=(os.environ.get('WEB_ADMIN_ORIGINS') or 'https://boses-bantay-web-admin.vercel.app,http://localhost:5173,http://localhost:5175').split(',')
     server = BoundedServer((args.host,args.port),handler_for(engine,key,voice,origins,resident_auth=resident_auth,mode=mode))
+    def warm_models():
+        # Load the chat and embedding models now so the first resident message is not a cold start.
+        try:
+            client = models()
+            client.chat(model=config.CHAT_MODEL, messages=[{'role': 'user', 'content': 'hi'}], think=False,
+                        options={'num_ctx': config.CHAT_NUM_CTX, 'num_predict': 1}, keep_alive=config.CHAT_KEEP_ALIVE)
+            client.embed(model=config.QUERY_EMBED_MODEL, input='search_query: warmup', keep_alive=config.EMBED_KEEP_ALIVE)
+        except Exception:
+            pass
+    threading.Thread(target=warm_models, daemon=True).start()
     print(f'Mobile chatbot listening on {args.host}:{args.port} ({mode} mode)',flush=True)
     try:
         server.serve_forever()

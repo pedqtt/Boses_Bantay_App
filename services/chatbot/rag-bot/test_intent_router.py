@@ -1,3 +1,5 @@
+import os
+from unittest import mock
 import unittest
 from unittest.mock import MagicMock, patch
 from menu_flow import ChatState, handle_message, classify_intent
@@ -33,6 +35,8 @@ class IntentRouterTests(unittest.TestCase):
         state=ChatState(current_step='answer',opened=True,last_related_topics=['What are clearance requirements?','What are the quiet hours?'])
         decision=handle_message('what about the second one?',state)
         self.assertEqual(decision.intent,'follow_up'); self.assertEqual(decision.query,'What are the quiet hours?')
+
+    @mock.patch.dict('os.environ', {'BB_FREE_CHAT': '0'})
 
     def test_short_detail_question_asks_once_with_clickable_service_choices(self):
         state=ChatState(); decision=handle_message('requirements po?',state)

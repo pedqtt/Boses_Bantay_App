@@ -12,6 +12,10 @@ from ingest import prepare_rows, IngestFailure
 from keyword_search import keyword_rows
 from menu_flow import ChatState, handle_message
 from menu_chat import stream_menu_answer
+import config
+config.INDEX_FORMAT = 'v1'  # these suites exercise the original rag_documents search; v2 is covered in test_kb_retrieval.py
+config.REGENERATE_ON_VALIDATION = True  # these suites cover the optional regenerate-on-validation path
+config.PLAIN_ANSWERS = False  # and the JSON answer path; plain answers are covered by test_plain_answer.py
 
 def draft(answer='The fee is PHP 35 [1].', ids=None, conflicts=None):
     return json.dumps(dict(kind='answer',language='english',overview='',steps=[],answer=answer,
@@ -133,7 +137,7 @@ class KeywordTests(unittest.TestCase):
     def test_no_keyword_hit_falls_back_to_embedding(self):
         db=self.database([]); db.rpc.return_value.execute.return_value=SimpleNamespace(data=[row()])
         models=MagicMock(); models.embed.return_value=SimpleNamespace(embeddings=[[1.0]+[0.0]*767])
-        self.assertTrue(retrieve('magkano clearance',db,models)); models.embed.assert_called_once()
+        self.assertTrue(retrieve('magkano clearance',db,models)); models.embed.assert_called()  # resident wording + English concept terms
 
     def test_inactive_rows_are_filtered_in_both_paths(self):
         db=self.database([row(False)]); models=MagicMock()

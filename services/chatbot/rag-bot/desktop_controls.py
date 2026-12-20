@@ -169,7 +169,7 @@ class DesktopControls:
         self.strip_label.pack(side='left',fill='x')
         self.strip_bar=ttk.Progressbar(self.start_strip,maximum=1.0,style='Blue.Horizontal.TProgressbar')
         self.start_cancel=threading.Event(); self.strip_job=None
-        order=[key for key in ('ollama','whisper','api','ngrok') if key in services]
+        order=[key for key in ('ollama','whisper','api','ngrok','docs') if key in services]
         for index,key in enumerate(order): self._add_service_card(services.pop(key),table,index)
         kit.column_lines(table,(1,2,3))
 
@@ -208,16 +208,16 @@ class DesktopControls:
         return badge,control
 
     def _add_service_card(self,service,table,index):
-        about={'ollama':'Runs the AI models','whisper':'Turns voice into text','api':'Answers the mobile app','ngrok':'Makes this computer reachable'}
+        about={'ollama':'Runs the AI models','whisper':'Turns voice into text','api':'Answers the mobile app','ngrok':'Makes this computer reachable','docs':'Uploads and the knowledge base'}
         badge,control=self._service_row(table,service,index,about.get(service.id,''))
         def toggle(s=service):
             if self.current_states.get(s.id,{}).get('running'):self.confirm_stop(s)
-            else:self.start_services([s.id])
+            else:self.start_services(['ollama','api','ngrok'] if s.id=='ngrok' else [s.id])  # the tunnel needs both
         switch=kit.Switch(control,toggle); switch.pack()
         self.service_cards[service.id]={'service':service,'badge':badge,'switch':switch}
 
     def start_needed(self):
-        self.start_services(['ollama','whisper','api','ngrok'])
+        self.start_services(['ollama','whisper','api','ngrok','docs'])
 
     def _strip(self,words,colour=TEXT,share=None,buttons=()):
         """The one line above the services that says what is happening."""
@@ -563,7 +563,7 @@ class DesktopControls:
     def _build_logs(self):
         toolbar=tk.Frame(self.logs_content,bg=BG); toolbar.pack(fill='x',pady=(0,kit.GAP),padx=(0,14))
         self.log_service=tk.StringVar(value='api')
-        self.log_names={'api':'Chatbot API','whisper':'Whisper','ollama':'Ollama','ngrok':'Ngrok','expo':'Expo','panel':'Control panel'}
+        self.log_names={'api':'Chatbot API','whisper':'Whisper','ollama':'Ollama','ngrok':'Ngrok','docs':'Documents','expo':'Expo','panel':'Control panel'}
         self.log_tabs=kit.Segments(toolbar,self.log_names,self.show_logs)
         self.log_tabs.pack(side='left')
         kit.Button(toolbar,'Refresh',lambda:self.show_logs(self.log_service.get()),'quiet',width=80,height=28).pack(side='right')

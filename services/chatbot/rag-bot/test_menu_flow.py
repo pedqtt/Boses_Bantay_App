@@ -1,3 +1,5 @@
+import os
+from unittest import mock
 from copy import deepcopy
 from unittest.mock import MagicMock, patch
 import unittest
@@ -40,6 +42,8 @@ class MenuFlowTests(unittest.TestCase):
         self.assertIn('Documented answer', events[0].text)
         self.assertEqual(state.current_step, 'answer')
 
+    @mock.patch.dict('os.environ', {'BB_FREE_CHAT': '0'})
+
     def test_broad_category_fee_question_asks_which_service(self):
         state=ChatState()
         result=handle_message('What are the business fees?',state)
@@ -63,6 +67,10 @@ class MenuFlowTests(unittest.TestCase):
         self.assertEqual(result.kind, 'menu')
         import re
         self.assertTrue(2 <= len(re.findall(r'(?m)^\d+\.', result.text)) <= 4)
+
+    def test_topic_phrases_search_the_documents_instead_of_showing_a_menu(self):
+        for phrase in ('garbage collection', 'koleksyon ng basura', 'hall rental fee', 'covered court rental'):
+            self.assertEqual(handle_message(phrase, ChatState()).kind, 'answer', phrase)
 
     def test_category_and_topic_misspellings_work(self):
         state = ChatState()
@@ -114,6 +122,8 @@ class MenuFlowTests(unittest.TestCase):
         self.assertIn('New supported navigation', opening(state,kb))
         result = handle_message('7',state,kb)
         self.assertIn('New topic',result.text)
+
+    @mock.patch.dict('os.environ', {'BB_FREE_CHAT': '0'})
 
     def test_bilingual_labels_and_commands_match_language(self):
         state = ChatState(language='english')
