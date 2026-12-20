@@ -159,7 +159,7 @@ function ChatEmptyState({ onPickPrompt, starters, onPickStarter }: { onPickPromp
 
       {starters.length > 0 ? (
         <View style={{ gap: 12 }}>
-          <Text style={{ fontSize: 12, lineHeight: 18, fontWeight: "600", color: colors.onSurfaceVariant, paddingHorizontal: 2 }}>Mga puwede mong itanong</Text>
+          <Text style={{ fontSize: 12, lineHeight: 18, fontWeight: "600", color: colors.onSurfaceVariant, paddingHorizontal: 2 }}>Things you can ask</Text>
           {starters.map((question, i) => (
             <Animated.View key={question} entering={FadeInUp.duration(260).delay(80 + i * 32).easing(Easing.out(Easing.cubic))}>
               <Pressable onPress={() => onPickStarter(question)} accessibilityRole="button" accessibilityLabel={question}
