@@ -1,6 +1,7 @@
 import json
 import threading
 import unittest
+from unittest import mock
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from unittest.mock import MagicMock, patch
@@ -15,6 +16,7 @@ class MobileAPITests(unittest.TestCase):
         self.db=MagicMock(); self.models=MagicMock()
         self.engine=MobileChat(self.store,b'x'*32,self.db,self.models)
 
+    @mock.patch.dict('os.environ', {'BB_SMART_SUGGESTIONS': '0'})
     def test_opening_and_categories_do_not_call_models(self):
         session=self.engine.new_session()
         self.assertIn('Kumusta',session['answer'])

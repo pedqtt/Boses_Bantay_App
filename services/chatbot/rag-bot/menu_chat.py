@@ -4,6 +4,7 @@ import re
 from chat import ChatEvent, UNKNOWN, stream_answer
 from chat_runtime import runtime_logger
 from guide_schema import FRIENDLY_ERROR
+import kb_retrieval
 from menu_flow import load_kb, localized, remember_answer, category_menu, push, find_topic, detail_menu
 
 
@@ -47,6 +48,17 @@ def stream_menu_answer(decision, state, database=None, models=None, kb=None, ses
                 'tagalog': 'Paumanhin po, wala akong mahanap na impormasyong iyan sa mga available na file. Kumpirmahin po sa Barangay Hall.',
                 'taglish': 'Sorry po, hindi ko mahanap ang information na iyan sa available files. Paki-confirm sa Barangay Hall.',
             }
+            smart = kb_retrieval.suggest_for(decision.query, decision.language, database, models)
+            if smart:
+                hint = {'english': 'Maybe you meant one of these:', 'tagalog': 'Baka isa ito sa hinahanap mo:', 'taglish': 'Baka isa ito sa hinahanap mo:'}[decision.language]
+                state.current_step = 'answer'
+                state.last_related_topics = list(smart)
+                answer = missing[decision.language] + '\n\n' + hint
+                remember_answer(state, answer)
+                yield ChatEvent('text', answer)
+                yield ChatEvent('unanswered')
+                yield ChatEvent('done', suggestions=tuple(smart))
+                return
             topic = find_topic(kb, state)
             if topic and (state.history or state.last_answer_topic_id):
                 name = localized(topic['name'], decision.language)
@@ -70,7 +82,8 @@ def stream_menu_answer(decision, state, database=None, models=None, kb=None, ses
             answer += '\n\n' + source_parts[1] + ':\n\n' + source_parts[2].strip()
         if suggestions:
             answer = re.sub(r'(?ims)^\s*(?:related topics|mga kaugnay na paksa|mga puwede pang itanong|mga puwedeng itanong)\s*:\s*.*?(?=\n\s*(?:Sources|Pinagmulan)\s*:|$)', '', answer).strip()
-        suggestions = tuple(_unique_suggestions(suggestions))
+        related = kb_retrieval.related_for(sources, decision.language, database, skip=(decision.query,), limit=3)
+        suggestions = tuple(related) if related else tuple(_unique_suggestions(suggestions))
         state.last_related_topics = list(suggestions)
         remember_answer(state, answer, sources)
         yield ChatEvent('text', answer)

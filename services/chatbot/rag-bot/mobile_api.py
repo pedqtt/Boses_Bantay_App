@@ -33,6 +33,7 @@ import config
 from chat_runtime import runtime_logger
 from guide_schema import FRIENDLY_ERROR
 from citations import UNVERIFIED
+import kb_retrieval
 from menu_flow import load_kb, localized, opening
 from session_chat import stream_session_message
 from sessions import SQLiteSessionStore, SupabaseSessionStore, SessionAccessDenied
@@ -74,7 +75,7 @@ class MobileChat:
         return self.resident_store_factory(token), database_factory
 
     def new_session(self, resident=None):
-        store, _ = self._context(resident)
+        store, database_factory = self._context(resident)
         nonce = secrets.token_hex(16)
         if resident is None:
             token = nonce + '.' + hmac.new(self.signing_key, nonce.encode(), hashlib.sha256).hexdigest()
@@ -85,7 +86,14 @@ class MobileChat:
         state = store.load(token)
         greeting = opening(state)
         store.save(state)
-        return {'session_id': token, 'answer': greeting, 'status': 'menu'}
+        reply = {'session_id': token, 'answer': greeting, 'status': 'menu'}
+        try:
+            starters = kb_retrieval.starters(state.language or 'taglish', database_factory()) if kb_retrieval.suggestions_enabled() else []
+            if starters:
+                reply['starters'] = starters  # real questions from published documents; the app may show them in place of the fixed list
+        except Exception:
+            pass
+        return reply
 
     def validate_session(self, token, resident=None):
         if not isinstance(token, str) or not re.fullmatch(r'[a-f0-9]{32}\.[a-f0-9]{64}', token):

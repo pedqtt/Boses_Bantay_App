@@ -64,3 +64,69 @@ def _record(database, question, passages, milliseconds):
         except Exception:
             pass  # the log is optional; an answer must never depend on it
     threading.Thread(target=work, daemon=True).start()
+
+
+# ---- Smart suggestions: real example questions from published documents (never a fixed menu) ----
+_LANG = {'english': 'en', 'tagalog': 'tl', 'taglish': 'taglish'}
+
+
+def suggestions_enabled():
+    import os
+    return os.getenv('BB_SMART_SUGGESTIONS', '1').strip() != '0' and config.INDEX_FORMAT == 'v2'
+
+
+def _norm(text):
+    return ' '.join(re.sub(r'[^\w\s]', '', str(text).casefold()).split())
+
+
+def _questions(rows, key, skip=(), limit=3):
+    skipped = {_norm(item) for item in skip}
+    out, seen = [], set(skipped)
+    for row in rows or []:
+        text = re.sub(r'\s+', ' ', str(row.get(key) or '')).strip()
+        if 8 <= len(text) <= 160 and _norm(text) not in seen:
+            seen.add(_norm(text))
+            out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def suggest_for(question, language, database, models, limit=3):
+    """Closest published example questions to what the resident typed. Empty when anything goes wrong."""
+    if not suggestions_enabled():
+        return []
+    try:
+        text = question.strip().split('\nSearch terms:', 1)[0]
+        vector = models.embed(model=config.QUERY_EMBED_MODEL, input='search_query: ' + text, truncate=False,
+                              keep_alive=config.EMBED_KEEP_ALIVE).embeddings[0]
+        rows = database.rpc('kb_suggest', {'query_embedding': vector, 'want_language': _LANG.get(language), 'max_items': limit}).execute().data
+        rows = sorted((r for r in rows if float(r.get('similarity') or 0) >= 0.3), key=lambda r: -float(r['similarity']))
+        return _questions(rows, 'question', skip=(text,), limit=limit)
+    except Exception:
+        return []
+
+
+def related_for(passages, language, database, skip=(), limit=3):
+    """Example questions from the other sections of the documents just used."""
+    if not suggestions_enabled():
+        return []
+    try:
+        ids = [p.source_id.removeprefix('sec-') for p in passages if str(getattr(p, 'source_id', '')).startswith('sec-')]
+        if not ids:
+            return []
+        rows = database.rpc('kb_related', {'from_sections': ids, 'want_language': _LANG.get(language), 'max_items': limit}).execute().data
+        return _questions(rows, 'question', skip=skip, limit=limit)
+    except Exception:
+        return []
+
+
+def starters(language, database, limit=4):
+    """Starter questions for a new chat, rotated daily across documents."""
+    if not suggestions_enabled():
+        return []
+    try:
+        rows = database.rpc('kb_starters', {'want_language': _LANG.get(language), 'max_items': limit}).execute().data
+        return _questions(rows, 'question', limit=limit)
+    except Exception:
+        return []

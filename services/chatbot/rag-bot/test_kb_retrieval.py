@@ -49,6 +49,35 @@ class KbRetrievalTests(unittest.TestCase):
         self.assertEqual((miss['p_outcome'], 'moon permit' in miss['p_question']), ('not_documented', True))
         self.assertEqual((hit['p_outcome'], hit['p_question'], hit['p_section_ids']), ('answered', '', ['abc']))
 
+    def test_smart_suggestions_are_real_questions_and_never_break_a_chat(self):
+        from types import SimpleNamespace as NS
+        passage = NS(source_id='sec-abc')
+
+        class Db:
+            def __init__(self, table): self.table, self.calls = table, []
+            def rpc(self, name, args):
+                self.calls.append(name)
+                rows = self.table[name]
+                if isinstance(rows, Exception): raise rows
+                return NS(execute=lambda: NS(data=rows))
+
+        db = Db({'kb_suggest': [{'question': 'Kailan ang koleksyon ng basura?', 'similarity': 0.7},
+                                {'question': 'Weak unrelated question here', 'similarity': 0.1},
+                                {'question': 'basura', 'similarity': 0.9}],
+                 'kb_related': [{'question': 'Magkano ang multa sa pagsunog?'}, {'question': 'Magkano ang multa sa pagsunog?'}],
+                 'kb_starters': [{'question': 'Magkano ang barangay clearance?'}]})
+        self.assertEqual(kb_retrieval.suggest_for('basura', 'taglish', db, models()), ['Kailan ang koleksyon ng basura?'])
+        self.assertEqual(kb_retrieval.related_for([passage], 'taglish', db), ['Magkano ang multa sa pagsunog?'])
+        self.assertEqual(kb_retrieval.starters('taglish', db), ['Magkano ang barangay clearance?'])
+        self.assertEqual(kb_retrieval.related_for([NS(source_id='12')], 'taglish', db), [])  # no section ids, no call
+        broken = Db({'kb_suggest': RuntimeError('down'), 'kb_related': RuntimeError('down'), 'kb_starters': RuntimeError('down')})
+        self.assertEqual((kb_retrieval.suggest_for('x', 'english', broken, models()), kb_retrieval.related_for([passage], 'english', broken),
+                          kb_retrieval.starters('english', broken)), ([], [], []))
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {'BB_SMART_SUGGESTIONS': '0'}):
+            self.assertEqual(kb_retrieval.starters('english', db), [])
+
     def test_default_index_format_is_v2(self):
         self.assertEqual(config.INDEX_FORMAT, 'v2')  # v1 stays available as INDEX_FORMAT=v1
 
