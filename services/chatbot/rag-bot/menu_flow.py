@@ -28,7 +28,7 @@ class ChatState:
     selected_category: str | None = None
     selected_topic: str | None = None
     selected_detail: str | None = None
-    language: str = 'taglish'
+    language: str = 'english'
     opened: bool = False
     last_answer: str = ''
     last_sources: tuple = ()

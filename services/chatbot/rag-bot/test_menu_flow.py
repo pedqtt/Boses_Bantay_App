@@ -20,7 +20,7 @@ class MenuFlowTests(unittest.TestCase):
         self.assertEqual(state.current_step, 'categories')
 
     def test_number_one_only_shows_certificate_topics_and_one_question(self):
-        state = ChatState()
+        state = ChatState(language='taglish')
         result = handle_message('1', state)
         self.assertEqual(state.selected_category, 'certificates')
         self.assertEqual(state.current_step, 'topics')
@@ -87,7 +87,7 @@ class MenuFlowTests(unittest.TestCase):
             state = ChatState(current_step=step, selected_category='certificates', selected_topic='clearance', last_answer='Prior answer', opened=True)
             result = handle_message('Menu', state)
             self.assertEqual(state.current_step, 'categories')
-            self.assertIn('Negosyo at Permits', result.text)
+            self.assertIn('Business and Permits', result.text)  # English is the default language
             handle_message('Back', state)
             self.assertEqual(state.current_step, step)
         state = ChatState(); handle_message('1', state); handle_message('1', state)
@@ -159,3 +159,13 @@ class MenuFlowTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DefaultLanguageTests(unittest.TestCase):
+    def test_english_by_default_and_tagalog_when_the_resident_writes_tagalog(self):
+        state = ChatState()
+        self.assertEqual(state.language, 'english')
+        handle_message('Magkano ang barangay clearance?', state)
+        self.assertEqual(state.language, 'tagalog')
+        handle_message('How much is a business permit?', state)
+        self.assertEqual(state.language, 'english')

@@ -88,7 +88,7 @@ class MobileChat:
         store.save(state)
         reply = {'session_id': token, 'answer': greeting, 'status': 'menu'}
         try:
-            starters = kb_retrieval.starters(state.language or 'taglish', database_factory()) if kb_retrieval.suggestions_enabled() else []
+            starters = kb_retrieval.starters(state.language or 'english', database_factory()) if kb_retrieval.suggestions_enabled() else []
             if starters:
                 reply['starters'] = starters  # real questions from published documents; the app may show them in place of the fixed list
         except Exception:
