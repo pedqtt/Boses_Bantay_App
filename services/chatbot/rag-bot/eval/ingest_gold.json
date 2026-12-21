@@ -1,0 +1,40 @@
+{
+ "note": "Hand-written gold for ingest quality. amounts: every PHP amount a card for this section must carry (as plain numbers). times: release/processing/hours tokens. card: whether a section describes one service or rule with concrete facts. questions: resident questions this section must answer (retrieval check, top 3).",
+ "documents": [
+  {"file": "Sample_Barangay_Services_Guide.pdf",
+   "headings": ["Section 1.", "Section 2.", "Section 3.", "Section 4.", "Section 5.", "Section 6.", "Section 7.", "Section 8.", "Section 9.", "Section 10.", "Section 11.", "Section 12.", "Section 13.", "Section 14.", "Section 15.", "Section 16.", "Section 17."],
+   "sections": [
+    {"heading": "Section 2.", "card": true, "amounts": [], "times": ["8:00", "5:00"], "questions": ["What time is the records desk open?", "Saan po kumukuha ng barangay documents?"]},
+    {"heading": "Section 3.", "card": true, "amounts": ["50"], "times": ["3 working days"], "questions": ["How much is a barangay ID?", "Ilang araw bago makuha ang barangay ID?"]},
+    {"heading": "Section 4.", "card": true, "amounts": ["50", "100"], "times": ["3:00"], "questions": ["How much is barangay clearance for non-residents?", "Ano ang requirements sa barangay clearance?"]},
+    {"heading": "Section 5.", "card": true, "amounts": ["50"], "times": ["same day"], "questions": ["What do I need for a certificate of residency?", "Magkano ang certificate of residency?"]},
+    {"heading": "Section 6.", "card": true, "amounts": [], "times": ["same day"], "questions": ["Is the certificate of indigency free?", "Magkano ang Certificate of Indigency?"]},
+    {"heading": "Section 7.", "card": true, "amounts": [], "times": ["one year"], "questions": ["How do I get a first time jobseeker certificate?", "Libre ba ang first time jobseeker certification?"]},
+    {"heading": "Section 8.", "card": true, "amounts": ["50"], "times": ["1 working day"], "questions": ["How much is a good moral certificate?", "Gaano katagal ang good moral certificate?"]},
+    {"heading": "Section 9.", "card": true, "amounts": ["300", "600"], "times": ["1 working day", "January 20"], "questions": ["How much is a business clearance for a sari-sari store?", "Kailan ang renewal ng business clearance?"]},
+    {"heading": "Section 10.", "card": true, "amounts": ["200", "100"], "times": ["2 working days", "5 working days"], "questions": ["How much is the construction clearance?", "Paano kumuha ng permit para sa street party?"]},
+    {"heading": "Section 11.", "card": true, "amounts": [], "times": ["10:00", "4:00"], "questions": ["What time is curfew for minors?", "Makukulong ba ang bata kapag lumabag sa curfew?"]},
+    {"heading": "Section 12.", "card": false, "amounts": [], "times": [], "questions": ["How do I report illegal drugs?", "Pwede bang anonymous ang report sa droga?"]},
+    {"heading": "Section 13.", "card": true, "amounts": ["500", "1000"], "times": [], "questions": ["What is the fine for illegal parking?", "Magkano ang multa sa illegal parking sa pangatlong beses?"]},
+    {"heading": "Section 14.", "card": true, "amounts": ["500"], "times": ["10:00", "6:00"], "questions": ["What are the quiet hours?", "Magkano ang multa sa ingay?"]},
+    {"heading": "Section 15.", "card": true, "amounts": ["50"], "times": ["same day"], "questions": ["How much is a certified copy of a blotter?", "Paano mag-report sa blotter?"]},
+    {"heading": "Section 16.", "card": true, "amounts": ["100", "50"], "times": ["15 days"], "questions": ["How much is the filing fee for a complaint?", "Pwede ba ang abogado sa barangay hearing?"]},
+    {"heading": "Section 17.", "card": false, "amounts": [], "times": [], "questions": ["Are senior citizens served first?", "Libre ba ang certificate para sa PWD ID?"]}
+   ]},
+  {"file": "Sample_Barangay_Ordinance_Solid_Waste_and_Fees.pdf",
+   "headings": ["Section 1.", "Section 2.", "Section 3.", "Section 4.", "Section 5.", "Section 6.", "Section 7.", "Section 8.", "Section 9.", "Section 10.", "Section 11.", "Section 12.", "Section 13.", "Section 14.", "Section 15.", "Section 16."],
+   "sections": [
+    {"heading": "Section 3.", "card": true, "amounts": [], "times": ["6:00", "9:00", "5:00"], "questions": ["When is biodegradable garbage collected?", "Kailan kinukuha ang recyclable na basura?"]},
+    {"heading": "Section 4.", "card": false, "amounts": [], "times": [], "questions": ["Can I burn leaves?", "Kukunin ba ang basura na hindi hiwalay?"]},
+    {"heading": "Section 5.", "card": false, "amounts": [], "times": ["24 hours"], "questions": ["What do I do if garbage was not collected?", "Gaano kabilis sasagot ang sanitation committee?"]},
+    {"heading": "Section 6.", "card": true, "amounts": ["50", "100"], "times": ["1 working day"], "questions": ["How much is barangay clearance under the ordinance?", "Ano ang kailangan para sa barangay clearance?"]},
+    {"heading": "Section 7.", "card": true, "amounts": [], "times": ["2 working days"], "questions": ["How long to get a certificate of indigency?", "Libre ba ang certificate of indigency?"]},
+    {"heading": "Section 8.", "card": true, "amounts": ["300", "600", "200"], "times": ["January 31"], "questions": ["What is the surcharge for a late business clearance?", "Magkano ang business clearance ng sari-sari store?"]},
+    {"heading": "Section 9.", "card": true, "amounts": ["1500", "2500", "1000"], "times": ["8:00", "10:00", "3 days", "5 days"], "questions": ["How much is the covered court rental?", "Magkano ang deposit sa pag-renta ng hall?"]},
+    {"heading": "Section 10.", "card": true, "amounts": [], "times": ["8:00", "5:00", "24 hours"], "questions": ["Is the barangay hall open on Saturday?", "Bukas ba ang tanod outpost sa gabi?"]},
+    {"heading": "Section 11.", "card": true, "amounts": [], "times": ["3 days"], "questions": ["How do I file a complaint?", "May bayad ba ang mediation?"]},
+    {"heading": "Section 12.", "card": true, "amounts": ["500", "1000"], "times": ["8 hours"], "questions": ["What is the fine for burning garbage?", "Pagmumultahin ba ang bata na lumabag?"]},
+    {"heading": "Section 13.", "card": false, "amounts": [], "times": ["5 days"], "questions": ["How do I appeal a fine?", "Ilang araw para mag-apela sa multa?"]}
+   ]}
+ ]
+}
