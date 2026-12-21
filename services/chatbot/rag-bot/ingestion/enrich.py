@@ -36,13 +36,19 @@ SCHEMA = {
 }
 
 
-def enrich_section(section, models, doc_title):
+NO_CARD_SYSTEM = '\n'.join(line for line in SYSTEM.split('\n') if not line.startswith(('- card:', '- card rules:')))
+NO_CARD_SCHEMA = {'type': 'object', 'properties': {k: v for k, v in SCHEMA['properties'].items() if k != 'card'},
+                  'required': ['summary', 'summary_tl', 'questions']}
+
+
+def enrich_section(section, models, doc_title, with_card=True):
+    """with_card=False when cards are built from quote-checked facts instead (shorter reply, faster upload)."""
     prompt = f"Document: {doc_title}\nSection: {section['heading']}\n\n{section['content'][:2500]}"
     data = None
     for attempt in range(2):  # a second try with more room fixes a truncated reply
-        response = models.chat(model=config.INGEST_MODEL, think=False, format=SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
+        response = models.chat(model=config.INGEST_MODEL, think=False, format=SCHEMA if with_card else NO_CARD_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
                                options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 1200 + 600 * attempt},
-                               messages=[{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': prompt}])
+                               messages=[{'role': 'system', 'content': SYSTEM if with_card else NO_CARD_SYSTEM}, {'role': 'user', 'content': prompt}])
         try:
             data = json.loads(response.message.content)
             break
@@ -78,3 +84,45 @@ def tagalog_summary(section, models, doc_title, english_summary=''):
     except Exception:
         return '', ['The AI reply could not be read.']
     return check_tagalog(text, section['content'], english_summary)
+
+
+FACTS_TL_SYSTEM = """You write a short Tagalog summary of ONE section of a barangay document for residents. Return JSON only: {"summary_tl": "..."}.
+Use ONLY the checked facts given (they are copied from the document). Never add a fact, amount, day or office that is not in them.
+Write 2 to 3 short sentences in everyday Tagalog, as a polite barangay staff member texting a resident: use "po" inside sentences, never start with "Po".
+Keep amounts and times exactly as given. Keep words residents say in English (barangay clearance, permit, requirements, valid ID).
+For a SERVICE: what it is and who may apply, what to bring, then fee and how long. For a RULE: what is not allowed and when, the exceptions, then the penalty.
+Use simple words residents text: "maaari" -> "puwede"; "kinakailangan" -> "kailangan"; "nararapat" -> "dapat"; "upang" -> "para"; "sapagkat" -> "kasi"; "kasalukuyan" -> "ngayon"; "naninirahan" -> "nakatira". Prefer "po" in most sentences.
+No greeting, no "Sa Tagalog", never talk about "the section" or "the document"."""
+
+
+def _fact_lines(facts):
+    return '\n'.join(f"- {f['type'].replace('_', ' ')}: {f['value']}" + (f" (for {f['applies_to']})" if f.get('applies_to') else '') for f in facts[:24])
+
+
+def tagalog_from_facts(section, facts, models, doc_title, english_summary=''):
+    """Tagalog summary written from quote-checked facts, checked by code; one retry that names the problems. Returns (text, warnings)."""
+    from .verify import check_tagalog, relevant_words
+    if not facts:
+        return '', []
+    words = relevant_words(section['content'])
+    word_rules = ('\nWords to use: ' + '; '.join(f"{w['en']} = {w['use']} (never: {', '.join(w['avoid'])})" for w in words)) if words else ''
+    base = (f"Document: {doc_title}\nSection: {section['heading']}\nChecked facts:\n{_fact_lines(facts)}\n\n"
+            f"Section text (for meaning only):\n{section['content'][:1800]}{word_rules}")
+    best = None
+    feedback = ''
+    for attempt in range(2):
+        response = models.chat(model=config.INGEST_MODEL, think=False, format=TL_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
+                               options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 500},
+                               messages=[{'role': 'system', 'content': FACTS_TL_SYSTEM}, {'role': 'user', 'content': base + feedback}])
+        try:
+            text = json.loads(response.message.content).get('summary_tl')
+        except Exception:
+            continue
+        clean, warnings = check_tagalog(text, section['content'], english_summary)
+        if clean and (best is None or len(warnings) < len(best[1])):
+            best = (clean, warnings)
+        if clean and not warnings:
+            break
+        feedback = '\n\nYour last answer had these problems, fix them: ' + ('; '.join(warnings) if warnings else 'it was empty or used a number not in the facts') + \
+                   '\nLast answer: ' + (text or '')[:500]
+    return best or ('', ['The AI could not write a Tagalog summary that passed the checks.'])

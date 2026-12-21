@@ -96,6 +96,11 @@ def enabled():
     return os.getenv('BB_FACT_EXTRACTION', '1').strip() != '0'
 
 
+def tagalog_enabled():
+    import os
+    return os.getenv('BB_TAGALOG_FROM_FACTS', '1').strip() != '0'
+
+
 def _service_name(heading):
     return re.sub(r'^(section|article)\s+\d+[a-z]?\.?\s*', '', heading, flags=re.I).split(' / ')[-1].strip() or heading
 
@@ -111,11 +116,17 @@ def _unique(items):
 def complete_card(card, facts, section):
     """Fill gaps in a drafted card from accepted facts. Fees use the section's own sentences, so every tier is kept word for word.
     Rules and penalties are not turned into service cards (a fine is not a fee); they stay as facts for review and answers."""
-    fees = [f for f in facts if f['type'] == 'fee' and numbers_in(f['value'])]
+    all_fees = [f for f in facts if f['type'] == 'fee']
+    fees = [f for f in all_fees if numbers_in(f['value'])]
+    service_like = all_fees or (any(f['type'] == 'requirement' for f in facts) and any(f['type'] == 'processing_time' for f in facts))
     if not card:
-        if not fees:
-            return None
+        if not service_like:
+            return None  # a rule, schedule or penalty section: its facts are kept, but it is not a service card
         card = {'service_name': _service_name(section['heading'])}
+        free = next((f['value'] for f in all_fees if not numbers_in(f['value'])), '')
+        if free and not fees:
+            card['fee'] = free  # "free of charge"
+
     card = dict(card)
     fee_amounts = set().union(*(numbers_in(f['value']) for f in fees)) if fees else set()
     if fees and not fee_amounts <= numbers_in(card.get('fee') or ''):

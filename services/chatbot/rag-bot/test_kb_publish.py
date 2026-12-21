@@ -72,5 +72,39 @@ class PublishTests(unittest.TestCase):
         self.assertEqual([n for n, _ in db.rpcs], ['kb_publish_version', 'kb_rollback'])
 
 
+    def test_reupload_keeps_reviewed_work_for_unchanged_sections(self):
+        from ingestion.pipeline import build_document
+        from ingestion.parse import Unit
+        built = build_document('Sample_Fee.txt', [Unit(None, SAMPLE.decode())], title='Sample Fee Ordinance')
+        hall = next(x for x in built.sections if 'Hall' in x['heading'])
+
+        class Db(FakeDb):
+            def table(self, name):
+                table = FakeTable(self, name)
+                data = {
+                    'kb_documents': [{'id': 'doc1', 'current_version_id': 'v1'}],
+                    'kb_document_versions': [{'version_no': 1, 'parse_report': {'facts': {'s-old': [{'type': 'fee', 'value': 'PHP 200', 'quote': 'PHP 200'}]}}}],
+                    'kb_sections': [{'id': 's-old', 'content_hash': hall['content_hash'], 'summary': 'The hall deposit is PHP 200.'}],
+                    'kb_search_units': [{'section_id': 's-old', 'kind': 'summary', 'language': 'tl', 'content': 'PHP 200 po ang deposit sa hall.', 'review_state': 'approved'},
+                                        {'section_id': 's-old', 'kind': 'question', 'language': 'en', 'content': 'How much is the hall deposit?', 'review_state': 'auto'}],
+                    'kb_cards': [{'section_id': 's-old', 'service_name': 'Hall reservation', 'fee_note': 'PHP 200', 'office_hours': None, 'processing_time': None,
+                                  'requirements': [], 'steps': [], 'office': None, 'status': 'approved'}]}[name]
+                original = table.execute
+                def execute():
+                    result = original()
+                    return SimpleNamespace(data=data) if table.op == 'select' else result
+                table.execute = execute
+                return table
+
+        db = Db()
+        models = fake_models()
+        summary = publish.index_document(db, models, 'Sample_Fee.txt', SAMPLE, title='Sample Fee Ordinance')
+        self.assertEqual(summary['carried_sections'], 1)
+        tl = [u for u in db.inserted['kb_search_units'] if u['kind'] == 'summary' and u['language'] == 'tl']
+        self.assertEqual([(u['content'], u['review_state']) for u in tl], [('PHP 200 po ang deposit sa hall.', 'approved')])
+        self.assertEqual([c['status'] for c in db.inserted['kb_cards'] if c['service_name'] == 'Hall reservation'][-1], 'approved')
+        self.assertTrue(all(u['is_live'] is False for u in db.inserted['kb_search_units']))  # still needs a publish
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -46,7 +46,7 @@ def main():
     totals = {'headings_expected': 0, 'headings_found': 0, 'extra_sections': 0, 'card_right': 0, 'card_total': 0,
               'amount_hits': 0, 'amount_gold': 0, 'amount_card': 0, 'amount_card_ok': 0, 'time_hits': 0, 'time_gold': 0,
               'summaries': 0, 'tl_kept': 0, 'tl_flags': 0, 'body_sections': 0, 'ai_failures': 0, 'card_rejected_fields': 0,
-              'questions': 0, 'retrieved_top3': 0, 'seconds': 0.0, 'uncovered_figures': 0}
+              'questions': 0, 'retrieved_top3': 0, 'seconds': 0.0, 'uncovered_figures': 0, 'tl_amounts': 0, 'tl_amount_hits': 0, 'tl_wordlist': 0}
     rows, documents, lookups = [], [], []
     for doc in gold['documents']:
         built = build_document(doc['file'], load_units(Path(args.docs_dir) / doc['file']))
@@ -74,6 +74,7 @@ def main():
             totals['summaries'] += bool(e.get('summary'))
             totals['tl_kept'] += bool(e.get('summary_tl'))
             totals['tl_flags'] += len(e.get('tl_warnings') or [])
+            totals['tl_wordlist'] += len(verify.word_problems(e.get('summary_tl') or '', s['content'])) if e.get('summary_tl') else 0
             enrichments[s['ord']] = e
             g = next((x for x in doc['sections'] if s['heading'].startswith(x['heading'] + ' ') or s['heading'] == x['heading']), None)
             if not g:
@@ -89,6 +90,9 @@ def main():
             totals['card_total'] += 1
             totals['card_right'] += row['card'] == g['card']
             totals['amount_gold'] += len(want)
+            if e.get('summary_tl'):
+                totals['tl_amounts'] += len(want)
+                totals['tl_amount_hits'] += len(want & verify.numbers_in(e['summary_tl']))
             totals['amount_hits'] += len(want & got)
             totals['amount_card'] += len(amounts_in_card)
             totals['amount_card_ok'] += len(amounts_in_card & want)
@@ -123,6 +127,7 @@ def main():
         'summaries_kept_%': pct(totals['summaries'], totals['body_sections']),
         'tagalog_kept_%': pct(totals['tl_kept'], totals['body_sections']),
         'tagalog_flags_per_summary': round(totals['tl_flags'] / max(1, totals['tl_kept']), 2),
+        'tagalog_word_problems': totals['tl_wordlist'], 'tagalog_amount_coverage_%': pct(totals['tl_amount_hits'], totals['tl_amounts']),
         'ai_failures': totals['ai_failures'], 'uncovered_figures': totals['uncovered_figures'],
         'retrieval_top3_%': pct(totals['retrieved_top3'], totals['questions']),
         'seconds_per_section': round(totals['seconds'] / max(1, totals['body_sections']), 1),

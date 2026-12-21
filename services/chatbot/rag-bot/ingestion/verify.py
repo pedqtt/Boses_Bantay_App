@@ -93,6 +93,45 @@ ENGLISH_GLUE = {'the', 'and', 'is', 'are', 'of', 'to', 'for', 'with', 'will', 'm
                 'from', 'by', 'this', 'that', 'it', 'you', 'your', 'can', 'if', 'or', 'an', 'a', 'in', 'not', 'only'}
 
 
+def word_list():
+    import json
+    from pathlib import Path
+    path = Path(__file__).with_name('tagalog_words.json')
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return {'entries': [], 'never': []}
+
+
+def word_problems(text, section_text):
+    """Avoided words (only when the section has the English term), phrases that never belong, a stray "Po," opener and doubled words."""
+    low = ' ' + ' '.join(re.findall(r"[a-zñ'-]+", (text or '').lower())) + ' '
+    section = ' ' + norm(section_text) + ' '
+    found = []
+    data = word_list()
+    for entry in data.get('entries', []):
+        if (' ' + entry['en'].lower()) not in section:
+            continue
+        for bad in entry.get('avoid', []):
+            if ' ' + bad.lower() + ' ' in low:
+                found.append(f'"{bad}" for {entry["en"]}: use "{entry["use"]}"')
+    for item in data.get('never', []):
+        if ' ' + item['text'] + ' ' in low:
+            found.append(f'"{item["text"]}" ({item["why"]})')
+    if re.match(r'\s*po\b', (text or ''), re.I):
+        found.append('starts with "Po"')
+    doubled = re.findall(r'\b(\w{3,})\s+\1\b', (text or '').lower())
+    if doubled:
+        found.append('repeated word "' + doubled[0] + '"')
+    return found
+
+
+def relevant_words(section_text):
+    """Word list entries that apply to this section, for the writing prompt."""
+    section = ' ' + norm(section_text) + ' '
+    return [e for e in word_list().get('entries', []) if (' ' + e['en'].lower()) in section]
+
+
 def check_tagalog(text, section_text, english_summary=''):
     """Code-only checks for an AI-written Tagalog summary.
 
@@ -113,6 +152,9 @@ def check_tagalog(text, section_text, english_summary=''):
     warnings = []
     if 'linggo' in words and 'sunday' not in section_words and 'linggo' not in section_words:
         warnings.append('Check "linggo": it can mean Sunday or week.')
+    problems = word_problems(text, section_text)
+    if problems:
+        warnings.append('Word list: ' + '; '.join(problems) + '.')
     deep = sorted({w for w in words if w in DEEP_WORDS})
     if deep:
         warnings.append('Uses formal words (' + ', '.join(deep) + '); consider simpler ones.')
