@@ -12,7 +12,7 @@ from menu_flow import load_kb, phrase_in
 from ollama import Client
 from supabase import create_client
 
-REFUSAL_MARKERS = ('lamang ang maaari kong tulungan', 'lang ang maitutulong', 'I can only help', 'tungkol lamang sa barangay', "I don't know based on the documents", "couldn't verify", 'hindi ko ma-verify', 'Paumanhin po, hindi ko maihanda', "couldn't prepare", 'ma-prepare')
+REFUSAL_MARKERS = ('hindi nabanggit', 'hindi binanggit', 'not mentioned in the', 'lamang ang maaari kong tulungan', 'lang ang maitutulong', 'I can only help', 'tungkol lamang sa barangay', "I don't know based on the documents", "couldn't verify", 'hindi ko ma-verify', 'Paumanhin po, hindi ko maihanda', "couldn't prepare", 'ma-prepare')
 
 
 def norm(text):
@@ -45,6 +45,7 @@ def main():
     ap.add_argument('--questions', default='eval_questions.json')
     ap.add_argument('--index', help='score a temporary local index (ingestion.index_local) instead of Supabase rag_documents')
     ap.add_argument('--variants', action='store_true', help='with --index: also use the query planner variants')
+    ap.add_argument('--cards', help='with --index: a JSON list of approved cards to answer from (tests card_answer)')
     ap.add_argument('--repeat', type=int, default=1, help='ask every question this many times in one process (measures the answer cache)')
     args = ap.parse_args()
     config.validate_supabase()
@@ -73,6 +74,18 @@ def main():
                                  for i, (sec, sim) in enumerate(hits) if sim >= config.SIMILARITY_THRESHOLD)
             else:
                 passages = chat.retrieve(q, db, models, config.TOP_K, config.SIMILARITY_THRESHOLD)
+            if args.cards:
+                import card_answer
+                from ingestion.index_local import embed, PREFIX_DOC
+                import numpy as np
+                cards = json.loads(Path(args.cards).read_text(encoding='utf-8'))
+                qv = embed(models, [q], 'search_query: ')[0]; qv = qv / np.linalg.norm(qv)
+                cv = embed(models, [c['service_name'] for c in cards], PREFIX_DOC); cv = cv / np.linalg.norm(cv, axis=1, keepdims=True)
+                sims = cv @ qv
+                best = int(sims.argmax())
+                words = {w for w in re.findall(r'\w{4,}', cards[best]['service_name'].casefold())}
+                if sims[best] >= 0.6 and any(w in q.casefold() for w in words):
+                    card_answer.remember(q, dict(cards[best], section_id=str(cards[best]['section_id']).removeprefix('sec-')))
             retrieval_s = time.perf_counter() - started
             if passages:
                 answer = ''.join(e.text for e in chat.stream_passages(q, passages, models, language=case.get('language'), response_mode=mode, on_stream_event=on_event) if e.kind == 'text')

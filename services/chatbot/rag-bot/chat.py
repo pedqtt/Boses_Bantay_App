@@ -496,6 +496,15 @@ def _stream_passages_uncached(question, passages, models, language=None, respons
         yield ChatEvent('text', UNKNOWN)
         yield ChatEvent('done')
         return
+    import card_answer
+    from citations import sources_block
+    built = card_answer.build(question, card_answer.take(question), passages, language)
+    if built:
+        text, passage = built
+        runtime_logger().info('card_answer used')
+        yield ChatEvent('text', text + '\n\n' + sources_block((passage,), language))
+        yield ChatEvent('done', sources=(passage,), suggestions=())
+        return
     if config.PLAIN_ANSWERS and (response_mode == 'concise' or (response_mode == 'guide' and config.PLAIN_GUIDES)):
         from plain_answer import stream_plain
         yield from stream_plain(question, passages, models, language, session_context=session_context,

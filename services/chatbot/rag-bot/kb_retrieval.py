@@ -37,6 +37,15 @@ def retrieve_v2(question, database, models, top_k, threshold, embed_cache=None, 
                                 page if isinstance(page, int) and page >= 1 else None, similarity, f"sec-{row['section_id']}"))
         if len(passages) == top_k:
             break
+    if log and passages:  # an approved service card for this question, used by card_answer when it can be cited
+        try:
+            import card_answer
+            if card_answer.enabled():
+                cards = database.rpc('kb_match_card', {'query_embedding': vector, 'query_text': question.strip().split('\nSearch terms:', 1)[0]}).execute().data
+                if isinstance(cards, list) and cards:
+                    card_answer.remember(question.strip().split('\nSearch terms:', 1)[0], cards[0])
+        except Exception:
+            pass
     if log:  # staff test searches are not resident questions
         _record(database, question, passages, int((time.perf_counter() - started) * 1000))
     try:

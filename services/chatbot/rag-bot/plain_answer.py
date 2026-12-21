@@ -75,6 +75,32 @@ def readable(content):
     return re.sub(r'[ \t]*\n\s*\n[ \t]*', '\n', text)
 
 
+def _guarded(raw, question, passages, models, messages, reset):
+    """Run the code checks. When one fails, ask the model once more with a hint; never loops. See answer_guard.py."""
+    import answer_guard
+    from chat_runtime import runtime_logger
+    hints = answer_guard.problems(question, raw, passages)
+    if not hints:
+        return raw
+    runtime_logger().info('answer_guard hints=%d', len(hints))
+    reset()
+    try:
+        retry = models.chat(model=config.CHAT_MODEL, think=False, keep_alive=config.CHAT_KEEP_ALIVE,
+                            options={'temperature': 0, 'num_ctx': config.CHAT_NUM_CTX, 'num_predict': config.CHAT_CONCISE_NUM_PREDICT},
+                            messages=messages + [{'role': 'assistant', 'content': raw},
+                                                 {'role': 'user', 'content': 'Fix this problem and write the answer again, same rules, passage numbers on every sentence: ' + ' '.join(hints)}])
+        better = (retry.message.content or '').strip()
+    except Exception:
+        better = ''
+    if better and not better.startswith((NOT_DOCUMENTED, OUT_OF_SCOPE)) and not answer_guard.problems(question, better, passages):
+        return better
+    if any(h.startswith('A passage lists exceptions') for h in hints):
+        quoted = answer_guard.fallback(raw, passages)  # a wrong "no exceptions" must never reach a resident
+        if quoted:
+            return quoted
+    return better if better and not answer_guard.problems(question, better, passages) else raw
+
+
 def stream_plain(question, passages, models, language, session_context=None, on_stream_event=None, guide=False):
     from chat import ChatEvent, ChatFailure, UNKNOWN
     from chat_runtime import runtime_logger
@@ -129,6 +155,10 @@ def stream_plain(question, passages, models, language, session_context=None, on_
         reset(); yield ChatEvent('text', UNKNOWN); yield ChatEvent('done'); return
     if raw.startswith(OUT_OF_SCOPE) or re.search(r'OUT_OF_SCOPE|\bout of scope\b', raw, re.I) and len(raw) < 160:
         reset(); yield ChatEvent('text', REFUSAL[language]); yield ChatEvent('done'); return
+    if not guide:
+        raw = _guarded(raw, question, passages, models, messages, reset)
+    if not raw:
+        reset(); yield ChatEvent('text', UNKNOWN); yield ChatEvent('done'); return
     step_lines = [line.strip() for line in raw.splitlines() if re.match(r'\s*\d+[.)]\s+\S', line)]
     if guide and len(step_lines) >= 2:
         yield from _finish_guide(raw, step_lines, passages, language, reset)
