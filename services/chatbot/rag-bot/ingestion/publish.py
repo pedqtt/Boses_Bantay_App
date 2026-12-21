@@ -10,7 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import config
-from . import enrich as enrich_mod, verify
+from . import enrich as enrich_mod
+from . import facts as facts_mod, verify
 from .index_local import embed, PREFIX_DOC
 from .parse import load_units
 from .pipeline import build_document, PIPELINE_VERSION
@@ -26,6 +27,24 @@ def _fee(text):
     import re
     m = re.search(r'(\d[\d,]*(?:\.\d+)?)', text or '')
     return float(m.group(1).replace(',', '')) if m else None
+
+
+def enrich_section_with_facts(section, models, title):
+    """The AI step for one section: summaries, questions and a draft card, then quote-checked facts that complete the card
+    and list any amount or time no fact covers. Every card value is checked against the section again at the end."""
+    e = enrich_mod.enrich_section(section, models, title)
+    e['card'], e['card_errors'] = verify.clean_card(e.get('card'), section['content'])
+    e['facts'], e['uncovered'] = [], []
+    if facts_mod.enabled() and not e.get('error'):
+        try:
+            accepted, _rejected, info = facts_mod.extract(section, models, title)
+        except Exception as error:
+            info, accepted = {'error': type(error).__name__}, []
+        if not info.get('error'):
+            e['facts'], e['uncovered'] = accepted, info.get('uncovered_figures', [])
+            e['card'], more = verify.clean_card(facts_mod.complete_card(e['card'], accepted, section), section['content'])
+            e['card_errors'] = e['card_errors'] + more
+    return e
 
 
 def index_document(database, models, filename, data, title=None, doc_type=None, enrich=True, progress=None):
@@ -65,7 +84,7 @@ def index_document(database, models, filename, data, title=None, doc_type=None, 
         built.warnings.append(f'Original file was not stored ({type(error).__name__}).')
 
     section_rows, texts, meta, cards, cards_expected = [], [], [], [], 0
-    tl_warnings, enrich_errors = {}, {}
+    tl_warnings, enrich_errors, facts_by_section, uncovered = {}, {}, {}, {}
     total = len(built.sections)
     for position, s in enumerate(built.sections):
         note('enrich', 10 + int(60 * position / total))
@@ -73,8 +92,7 @@ def index_document(database, models, filename, data, title=None, doc_type=None, 
         e = {}
         if enrich and not s['is_boilerplate']:
             try:
-                e = enrich_mod.enrich_section(s, models, built.title)
-                e['card'], e['card_errors'] = verify.clean_card(e.get('card'), s['content'])
+                e = enrich_section_with_facts(s, models, built.title)
             except Exception as error:  # never silent: staff see which sections have no summary, questions or card
                 e = {'error': type(error).__name__}
             if e.get('error'):
@@ -93,6 +111,10 @@ def index_document(database, models, filename, data, title=None, doc_type=None, 
         if e.get('summary_tl'):  # approved together with the version; staff see and can edit it in the review screen
             texts.append(e['summary_tl'])
             meta.append((sid, 'summary', 'tl', s['search_weight']))
+        if e.get('facts'):
+            facts_by_section[sid] = [{k: f.get(k) for k in ('type', 'value', 'applies_to', 'quote')} for f in e['facts']]
+        if e.get('uncovered'):
+            uncovered[sid] = e['uncovered']
         if e.get('tl_warnings'):
             tl_warnings[sid] = e['tl_warnings']
         for q in e.get('questions', []):
@@ -120,7 +142,8 @@ def index_document(database, models, filename, data, title=None, doc_type=None, 
     # Share of body sections the AI step fully handled: no error, a summary and example questions.
     health = round(sum(r['id'] in questioned and bool(r['summary']) and r['id'] not in enrich_errors for r in body) / len(body), 2) if (body and enrich) else None
     database.table('kb_document_versions').update({'status': 'ready', 'health_score': health,
-                                                 'parse_report': {'warnings': built.warnings, 'tagalog': tl_warnings, 'enrich_errors': enrich_errors}}).eq('id', version_id).execute()
+                                                 'parse_report': {'warnings': built.warnings, 'tagalog': tl_warnings, 'enrich_errors': enrich_errors,
+                                                                  'facts': facts_by_section, 'uncovered': uncovered}}).eq('id', version_id).execute()
     note('done', 100)
     return {'document_id': doc_id, 'version_id': version_id, 'version_no': version_no, 'title': built.title, 'is_sample': built.is_sample,
             'sections': len(section_rows), 'search_units': len(unit_rows), 'draft_cards': len(cards), 'health_score': health,

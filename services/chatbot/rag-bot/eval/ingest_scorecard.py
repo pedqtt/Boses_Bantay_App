@@ -20,6 +20,7 @@ import config  # noqa: E402
 from ingestion import enrich as enrich_mod, index_local, verify  # noqa: E402
 from ingestion.parse import load_units  # noqa: E402
 from ingestion.pipeline import build_document  # noqa: E402
+from ingestion.publish import enrich_section_with_facts  # noqa: E402
 
 
 def card_text(card):
@@ -45,7 +46,7 @@ def main():
     totals = {'headings_expected': 0, 'headings_found': 0, 'extra_sections': 0, 'card_right': 0, 'card_total': 0,
               'amount_hits': 0, 'amount_gold': 0, 'amount_card': 0, 'amount_card_ok': 0, 'time_hits': 0, 'time_gold': 0,
               'summaries': 0, 'tl_kept': 0, 'tl_flags': 0, 'body_sections': 0, 'ai_failures': 0, 'card_rejected_fields': 0,
-              'questions': 0, 'retrieved_top3': 0, 'seconds': 0.0}
+              'questions': 0, 'retrieved_top3': 0, 'seconds': 0.0, 'uncovered_figures': 0}
     rows, documents, lookups = [], [], []
     for doc in gold['documents']:
         built = build_document(doc['file'], load_units(Path(args.docs_dir) / doc['file']))
@@ -61,13 +62,14 @@ def main():
             totals['body_sections'] += 1
             started = time.perf_counter()
             try:
-                e = enrich_mod.enrich_section(s, models, built.title)
+                e = enrich_section_with_facts(s, models, built.title)
             except Exception as error:
-                e = {'error': type(error).__name__}
+                e = {'error': type(error).__name__, 'card': None, 'card_errors': []}
             totals['seconds'] += time.perf_counter() - started
             if e.get('error'):
                 totals['ai_failures'] += 1
-            e['card'], errors = verify.clean_card(e.get('card'), s['content']) if not e.get('error') else (None, [])
+            errors = e.get('card_errors') or []
+            totals['uncovered_figures'] += len(e.get('uncovered') or [])
             totals['card_rejected_fields'] += len(errors)
             totals['summaries'] += bool(e.get('summary'))
             totals['tl_kept'] += bool(e.get('summary_tl'))
@@ -121,7 +123,7 @@ def main():
         'summaries_kept_%': pct(totals['summaries'], totals['body_sections']),
         'tagalog_kept_%': pct(totals['tl_kept'], totals['body_sections']),
         'tagalog_flags_per_summary': round(totals['tl_flags'] / max(1, totals['tl_kept']), 2),
-        'ai_failures': totals['ai_failures'],
+        'ai_failures': totals['ai_failures'], 'uncovered_figures': totals['uncovered_figures'],
         'retrieval_top3_%': pct(totals['retrieved_top3'], totals['questions']),
         'seconds_per_section': round(totals['seconds'] / max(1, totals['body_sections']), 1),
         'gold_sections': totals['card_total'], 'gold_questions': totals['questions'],
