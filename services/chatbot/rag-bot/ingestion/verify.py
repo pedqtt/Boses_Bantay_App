@@ -152,6 +152,8 @@ def check_tagalog(text, section_text, english_summary=''):
     warnings = []
     if 'linggo' in words and 'sunday' not in section_words and 'linggo' not in section_words:
         warnings.append('Check "linggo": it can mean Sunday or week.')
+    if re.match(r'\s*puwede\b', text, re.I) and not re.search(r'\b(can|may|allowed|apply|get|request)\b', section_text.lower() + ' ' + (english_summary or '').lower()):
+        warnings.append('Starts with "Puwede" but the English does not say something is allowed; check the opening.')
     problems = word_problems(text, section_text)
     if problems:
         warnings.append('Word list: ' + '; '.join(problems) + '.')

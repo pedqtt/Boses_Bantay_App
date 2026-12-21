@@ -26,6 +26,10 @@
   {"text": "magandang araw", "why": "greeting filler"},
   {"text": "sa tagalog", "why": "stray label"},
   {"text": "ang seksyon na ito", "why": "talks about the document instead of the rule"},
-  {"text": "this section", "why": "talks about the document instead of the rule"}
+  {"text": "this section", "why": "talks about the document instead of the rule"},
+  {"text": "i-claim", "why": "wrong verb for hotlines; say \"tawagan\""},
+  {"text": "umuunlad", "why": "wrong word for continuing"},
+  {"text": "makakatagumpay", "why": "wrong word; not in the document"},
+  {"text": "kasi ang", "why": "filler sentence that repeats the previous one"}
  ]
 }

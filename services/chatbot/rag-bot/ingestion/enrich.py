@@ -59,10 +59,11 @@ def enrich_section(section, models, doc_title, with_card=True):
     questions = [q for q in data.get('questions', []) if isinstance(q, dict) and 6 <= len(q.get('text', '')) <= 160]
     from .verify import numbers_supported, check_tagalog
     summary = (data.get('summary') or '').strip()[:300]
-    if not numbers_supported(summary, section['content']):
+    checked = section['heading'] + '\n' + section['content']  # an ordinance number often sits only in the heading
+    if not numbers_supported(summary, checked):
         summary = ''  # a summary with a figure that is not in the section is dropped, never indexed
-    questions = [q for q in questions if numbers_supported(q['text'], section['content'])]
-    summary_tl, tl_warnings = check_tagalog(data.get('summary_tl'), section['content'], summary)
+    questions = [q for q in questions if numbers_supported(q['text'], checked)]
+    summary_tl, tl_warnings = check_tagalog(data.get('summary_tl'), checked, summary)
     return {'summary': summary, 'summary_tl': summary_tl, 'tl_warnings': tl_warnings, 'questions': questions[:6], 'card': data.get('card')}
 
 
