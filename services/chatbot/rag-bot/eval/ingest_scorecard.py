@@ -81,11 +81,13 @@ def main():
                 continue
             text = card_text(e['card'])
             got = verify.numbers_in(text)
+            # hours and deadlines live in the checked facts and summaries too, not only in a service card
+            found_text = ' '.join([text] + [f['value'] for f in e.get('facts') or []] + [e.get('summary') or '', e.get('summary_tl') or ''])
             want = set(g['amounts'])
             amounts_in_card = {n for n in verify.numbers_in(e['card'].get('fee') or '')} if e['card'] else set()
             row = {'doc': doc['file'], 'heading': s['heading'], 'card_expected': g['card'], 'card': bool(e['card']),
                    'missing_amounts': sorted(want - got), 'wrong_amounts': sorted(amounts_in_card - want - verify.section_numbers(s['content'])),
-                   'fee': (e['card'] or {}).get('fee'), 'missing_times': [t for t in g['times'] if norm_time(t) not in norm_time(text)],
+                   'fee': (e['card'] or {}).get('fee'), 'missing_times': [t for t in g['times'] if norm_time(t) not in norm_time(found_text)],
                    'summary_tl': e.get('summary_tl'), 'tl_warnings': e.get('tl_warnings'), 'rejected': errors}
             totals['card_total'] += 1
             totals['card_right'] += row['card'] == g['card']
