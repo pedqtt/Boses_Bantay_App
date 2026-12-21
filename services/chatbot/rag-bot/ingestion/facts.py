@@ -146,3 +146,29 @@ def complete_card(card, facts, section):
     if not card.get('office') and first('office'):
         card['office'] = first('office')
     return card
+
+
+LABELS = {'fee': 'Fee', 'penalty': 'Penalty', 'hours': 'Hours', 'schedule': 'Schedule', 'processing_time': 'Processing time',
+          'deadline': 'Deadline', 'requirement': 'Requirement', 'step': 'Step', 'exception': 'Exception', 'eligibility': 'Who can apply',
+          'office': 'Office', 'contact': 'Contact'}
+
+
+def units_enabled():
+    """Search rows made from checked facts. Needs the 'fact' kind in the database (migration 20261220000900), applied 2026-12-21; BB_FACT_UNITS=0 turns it off."""
+    import os
+    return os.getenv('BB_FACT_UNITS', '1').strip() != '0'
+
+
+def fact_lines(heading, facts, limit=12):
+    """One short English search line per checked fact, with the section heading for context. The text is copied from the document, never invented."""
+    lines, seen = [], set()
+    for f in facts[:limit]:
+        value = ' '.join(str(f.get('value') or '').split())
+        if not value:
+            continue
+        who = f" ({f['applies_to']})" if f.get('applies_to') else ''
+        line = f"{heading}: {LABELS.get(f.get('type'), 'Info')}{who}: {value}"[:300]
+        if line not in seen:
+            seen.add(line)
+            lines.append(line)
+    return lines

@@ -8,8 +8,9 @@ import numpy as np
 
 import config
 from .verify import norm
+from . import facts as facts_mod
 
-KIND_BOOST = {'question': 1.25, 'summary': 1.0, 'piece': 1.0}
+KIND_BOOST = {'question': 1.25, 'summary': 1.0, 'piece': 1.0, 'fact': 1.0}
 PREFIX_DOC = 'search_document: '
 PREFIX_QUERY = 'search_query: '
 
@@ -36,6 +37,9 @@ def build(documents, models, path):
                 units.append({'section': sid, 'kind': 'piece', 'text': s['context_header'] + '\n' + piece})
             if e.get('summary'):
                 units.append({'section': sid, 'kind': 'summary', 'text': e['summary']})
+            if e.get('facts') and facts_mod.units_enabled():
+                for line in facts_mod.fact_lines(s['heading'], e['facts']):
+                    units.append({'section': sid, 'kind': 'fact', 'text': line})
             for q in e.get('questions', []):
                 units.append({'section': sid, 'kind': 'question', 'text': q['text']})
     vectors = embed(models, [u['text'] for u in units], PREFIX_DOC)

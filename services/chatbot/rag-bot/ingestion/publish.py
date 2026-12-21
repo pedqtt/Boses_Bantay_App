@@ -164,6 +164,10 @@ def index_document(database, models, filename, data, title=None, doc_type=None, 
         if e.get('summary_tl'):  # approved together with the version; staff see and can edit it in the review screen
             texts.append(e['summary_tl'])
             meta.append((sid, 'summary', 'tl', s['search_weight']))
+        if e.get('facts') and facts_mod.units_enabled():
+            for line in facts_mod.fact_lines(s['heading'], e['facts']):
+                texts.append(line)
+                meta.append((sid, 'fact', 'en', s['search_weight']))
         if e.get('facts'):
             facts_by_section[sid] = [{k: f.get(k) for k in ('type', 'value', 'applies_to', 'quote')} for f in e['facts']]
         if e.get('uncovered'):
