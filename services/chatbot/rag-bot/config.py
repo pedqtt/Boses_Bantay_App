@@ -11,6 +11,7 @@ SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "").strip()
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434").strip()
 CHAT_MODEL = os.getenv("CHAT_MODEL", "qwen3:4b")
+INGEST_MODEL = os.getenv('BB_INGEST_MODEL', '').strip() or CHAT_MODEL  # model for document upload work only (summaries, questions, cards); chat keeps CHAT_MODEL
 CHAT_THINK = False
 CHAT_KEEP_ALIVE = os.getenv("CHAT_KEEP_ALIVE", "20m")
 CHAT_NUM_CTX = max(2048, min(16384, int(os.getenv("CHAT_NUM_CTX", "6144"))))

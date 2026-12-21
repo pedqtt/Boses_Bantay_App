@@ -38,7 +38,7 @@ def enrich_section(section, models, doc_title):
     prompt = f"Document: {doc_title}\nSection: {section['heading']}\n\n{section['content'][:2500]}"
     data = None
     for attempt in range(2):  # a second try with more room fixes a truncated reply
-        response = models.chat(model=config.CHAT_MODEL, think=False, format=SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
+        response = models.chat(model=config.INGEST_MODEL, think=False, format=SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
                                options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 1200 + 600 * attempt},
                                messages=[{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': prompt}])
         try:
@@ -68,7 +68,7 @@ def tagalog_summary(section, models, doc_title, english_summary=''):
     """Only the Tagalog summary, for documents uploaded before this existed. Returns (text, warnings)."""
     from .verify import check_tagalog
     prompt = f"Document: {doc_title}\nSection: {section['heading']}\n\n{section['content'][:2500]}"
-    response = models.chat(model=config.CHAT_MODEL, think=False, format=TL_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
+    response = models.chat(model=config.INGEST_MODEL, think=False, format=TL_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
                            options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 500},
                            messages=[{'role': 'system', 'content': TL_SYSTEM}, {'role': 'user', 'content': prompt}])
     try:
