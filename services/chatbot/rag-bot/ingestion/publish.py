@@ -65,7 +65,7 @@ def index_document(database, models, filename, data, title=None, doc_type=None, 
         built.warnings.append(f'Original file was not stored ({type(error).__name__}).')
 
     section_rows, texts, meta, cards, cards_expected = [], [], [], [], 0
-    tl_warnings = {}
+    tl_warnings, enrich_errors = {}, {}
     total = len(built.sections)
     for position, s in enumerate(built.sections):
         note('enrich', 10 + int(60 * position / total))
@@ -75,12 +75,14 @@ def index_document(database, models, filename, data, title=None, doc_type=None, 
             try:
                 e = enrich_mod.enrich_section(s, models, built.title)
                 e['card'], e['card_errors'] = verify.clean_card(e.get('card'), s['content'])
-            except Exception:
-                e = {}
-        first = (s['pages'] or [None])[0]
+            except Exception as error:  # never silent: staff see which sections have no summary, questions or card
+                e = {'error': type(error).__name__}
+            if e.get('error'):
+                enrich_errors[sid] = 'The AI step failed for this section (' + str(e['error']) + '); it has no summary, example questions or card. Upload again to retry.'
+        first, last = (s['pages'] or [None])[0], (s['pages'] or [None])[-1]
         section_rows.append({'id': sid, 'version_id': version_id, 'ord': s['ord'], 'heading': s['heading'], 'heading_path': [s['heading']],
                              'content': s['content'], 'context_header': s['context_header'], 'summary': e.get('summary') or None,
-                             'page_start': first, 'page_end': first, 'is_boilerplate': s['is_boilerplate'],
+                             'page_start': first, 'page_end': last, 'is_boilerplate': s['is_boilerplate'],
                              'search_weight': s['search_weight'], 'content_hash': s['content_hash']})
         for piece in s['pieces']:
             texts.append(s['context_header'] + '\n' + piece)
@@ -115,13 +117,14 @@ def index_document(database, models, filename, data, title=None, doc_type=None, 
             'office': c.get('office'), 'status': 'draft', 'embedding': _vec(v)} for (sid, c), v in zip(cards, card_vectors)]).execute()
     questioned = {sid for sid, kind, _, _ in meta if kind == 'question'}
     body = [r for r in section_rows if not r['is_boilerplate']]
-    health = round(sum(r['id'] in questioned for r in body) / len(body), 2) if (body and enrich) else None
+    # Share of body sections the AI step fully handled: no error, a summary and example questions.
+    health = round(sum(r['id'] in questioned and bool(r['summary']) and r['id'] not in enrich_errors for r in body) / len(body), 2) if (body and enrich) else None
     database.table('kb_document_versions').update({'status': 'ready', 'health_score': health,
-                                                 'parse_report': {'warnings': built.warnings, 'tagalog': tl_warnings}}).eq('id', version_id).execute()
+                                                 'parse_report': {'warnings': built.warnings, 'tagalog': tl_warnings, 'enrich_errors': enrich_errors}}).eq('id', version_id).execute()
     note('done', 100)
     return {'document_id': doc_id, 'version_id': version_id, 'version_no': version_no, 'title': built.title, 'is_sample': built.is_sample,
             'sections': len(section_rows), 'search_units': len(unit_rows), 'draft_cards': len(cards), 'health_score': health,
-            'warnings': built.warnings}
+            'warnings': built.warnings + ([f'{len(enrich_errors)} section(s) failed the AI step; see the review screen.'] if enrich_errors else [])}
 
 
 def publish(database, version_id):

@@ -6,32 +6,61 @@ def norm(text):
     return re.sub(r'\s+', ' ', re.sub(r'[^\w\s]', ' ', text.casefold())).strip()
 
 
+EMPTY = {'none', 'null', 'n/a', 'na', 'not specified', 'not stated', 'unknown', '-'}
+
+
+def _value(card, key):
+    value = (card.get(key) or '').strip()
+    return '' if value.lower().strip('.') in EMPTY else value
+
+
 def card_errors(card, section_text):
     """Every value in a card must be copied from the section (numbers exactly, words mostly)."""
     if not card:
         return []
-    text = norm(section_text)
     errors = []
     for key in ('fee', 'office_hours', 'processing_time', 'office'):
-        value = (card.get(key) or '').strip()
-        if value and not claim_supported(value, text):
+        value = _value(card, key)
+        if value and not claim_supported(value, section_text):
             errors.append(f'{key}: "{value}" is not in the section')
     for key in ('requirements', 'steps'):
         for item in card.get(key) or []:
-            if item.strip() and not claim_supported(item, text):
+            if item.strip() and not claim_supported(item, section_text):
                 errors.append(f'{key}: "{item[:60]}" is not in the section')
     return errors
 
 
-def claim_supported(value, normalized_section):
-    numbers = re.findall(r'\d+', value)
-    if any(not re.search(r'(?<!\d)' + n + r'(?!\d)', normalized_section) for n in numbers):
+NUMBER = re.compile(r'\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.:]\d+)?')
+
+
+def numbers_in(text):
+    """Whole amounts and times as tokens: "PHP 1,500" -> {"1500"}, "10:00 PM" -> {"10:00"}, "50.00" -> {"50"}."""
+    out = set()
+    for raw in NUMBER.findall(text or ''):
+        token = raw.replace(',', '')
+        if '.' in token and ':' not in token:
+            token = re.sub(r'\.0+$', '', token)
+        out.add(token)
+    return out
+
+
+def section_numbers(section_text):
+    """The section's tokens, plus the hour of each clock time so "10 PM" matches "10:00 PM"."""
+    tokens = numbers_in(section_text)
+    return tokens | {t.split(':')[0] for t in tokens if ':' in t}
+
+
+def claim_supported(value, section_text):
+    """A card value is supported when every amount or time in it is in the section and most of its words are section words."""
+    if not numbers_in(value) <= section_numbers(section_text):
         return False
-    words = [w for w in norm(value).split() if len(w) >= 4]
+    words = [w for w in norm(value).split() if len(w) >= 4 and not w.isdigit()]
     if not words:
         return True
-    hits = sum(w in normalized_section for w in words)
-    return hits / len(words) >= .6
+    section_words = set(norm(section_text).split())
+    def found(w):
+        return w in section_words or w.rstrip('s') in section_words or (w + 's') in section_words
+    return sum(found(w) for w in words) / len(words) >= .6
 
 
 def clean_card(card, section_text):
@@ -39,10 +68,10 @@ def clean_card(card, section_text):
     if not card:
         return None, []
     errors = card_errors(card, section_text)
-    text = norm(section_text)
+    text = section_text
     kept = {'service_name': card.get('service_name', '').strip()}
     for key in ('fee', 'office_hours', 'processing_time', 'office'):
-        value = (card.get(key) or '').strip()
+        value = _value(card, key)
         if value and claim_supported(value, text):
             kept[key] = value
     for key in ('requirements', 'steps'):
@@ -53,9 +82,8 @@ def clean_card(card, section_text):
 
 
 def numbers_supported(text, section_text):
-    """True when every number in `text` also appears in the section (stops the AI inventing or garbling figures)."""
-    section = norm(section_text)
-    return all(re.search(r'(?<!\d)' + n + r'(?!\d)', section) for n in re.findall(r'\d+', text or ''))
+    """True when every amount or time in `text` is also in the section (stops the AI inventing or garbling figures)."""
+    return numbers_in(text) <= section_numbers(section_text)
 
 
 DAYS = {'monday': 'lunes', 'tuesday': 'martes', 'wednesday': 'miyerkules', 'thursday': 'huwebes',

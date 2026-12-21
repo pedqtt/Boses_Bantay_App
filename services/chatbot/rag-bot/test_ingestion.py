@@ -89,3 +89,23 @@ class TagalogCheckTests(unittest.TestCase):
         self.assertTrue(check_tagalog('The fee is for the collection and it is on Tuesday.', section)[1])
         self.assertTrue(check_tagalog('Isang linggo po ang processing.', section)[1])
 
+
+
+class NumberTokenTests(unittest.TestCase):
+    def test_amounts_and_times_are_matched_whole(self):
+        from ingestion import verify
+        section = 'Section 1. Parking. PHP 500 for the second offense, PHP 1,000 for the third. Quiet hours 10:00 PM to 6:00 AM.'
+        self.assertTrue(verify.numbers_supported('PHP 1,000 po ang multa', section))
+        self.assertTrue(verify.numbers_supported('PHP 1000 and PHP 500', section))
+        self.assertTrue(verify.numbers_supported('mula 10 PM hanggang 6:00 AM', section))
+        self.assertFalse(verify.numbers_supported('PHP 1,500 po', section))  # "1" and "500" exist, 1,500 does not
+        self.assertFalse(verify.numbers_supported('PHP 100', section))
+        self.assertFalse(verify.claim_supported('PHP 1,500 for the third offense', section))
+        self.assertTrue(verify.claim_supported('PHP 1,000 for the third offense', section))
+        card, errors = verify.clean_card({'service_name': 'Clearance', 'fee': 'None', 'processing_time': 'N/A', 'requirements': ['one valid ID']}, 'Bring one valid ID.')
+        self.assertEqual((errors, card), ([], {'service_name': 'Clearance', 'requirements': ['one valid ID']}))
+        self.assertFalse(verify.claim_supported('Valid passport and voter certificate', 'Bring one valid ID.'))  # words must be section words, not substrings
+
+
+if __name__ == '__main__':
+    unittest.main()
