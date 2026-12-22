@@ -28,6 +28,11 @@ class TranslateStepTests(unittest.TestCase):
         text, warnings = enrich.translated_tagalog(SECTION, model('The fee is PHP 50.'), 'Guide', lambda _: 'Ang bayad ay PHP 500.')
         self.assertEqual((text, bool(warnings)), ('', True))
 
+    def test_a_dropped_amount_is_flagged(self):
+        models = SimpleNamespace(chat=lambda **_: SimpleNamespace(message=SimpleNamespace(content=json.dumps({'english': 'The fee is PHP 50.'}))))
+        _, warnings = enrich.translated_tagalog(SECTION, models, 'Guide', lambda _: 'May bayad po.')
+        self.assertIn('The Tagalog left out: 50', warnings)
+
     def test_the_upload_model_can_be_the_translator(self):
         replies = iter([{'english': 'The fee is PHP 50.'}, {'summary_tl': 'PHP 50 po ang bayad.'}])
         models = SimpleNamespace(chat=lambda **_: SimpleNamespace(message=SimpleNamespace(content=json.dumps(next(replies)))))

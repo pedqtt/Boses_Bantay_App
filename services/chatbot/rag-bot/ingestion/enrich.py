@@ -111,7 +111,7 @@ Copy every amount, time and day exactly. Never add facts. No greeting, no abbrev
 ENGLISH_SCHEMA = {'type': 'object', 'properties': {'english': {'type': 'string'}}, 'required': ['english']}
 
 
-TRANSLATE_SYSTEM = """Translate the text into Tagalog. Return JSON only: {"summary_tl": "..."}."""
+TRANSLATE_SYSTEM = """Translate the text into Tagalog. Do not add, remove or change any information. Return JSON only: {"summary_tl": "..."}."""
 
 
 def translate_with_model(english, models):
@@ -123,7 +123,7 @@ def translate_with_model(english, models):
 
 def translated_tagalog(section, models, doc_title, translate=None):
     """English with the key facts from the AI model, then a translator, then the same code checks. Returns (text, warnings)."""
-    from .verify import check_tagalog, plain_tagalog, numbers_supported
+    from .verify import check_tagalog, plain_tagalog, numbers_supported, numbers_in, section_numbers
     response = models.chat(model=config.INGEST_MODEL, think=False, format=ENGLISH_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
                            options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 400},
                            messages=[{'role': 'system', 'content': ENGLISH_SYSTEM},
@@ -135,7 +135,11 @@ def translated_tagalog(section, models, doc_title, translate=None):
     checked = section['heading'] + '\n' + section['content']
     if not english or not numbers_supported(english, checked):
         return '', []
-    return check_tagalog(plain_tagalog(translate(english)), checked, english)
+    text, warnings = check_tagalog(plain_tagalog(translate(english)), checked, english)
+    missing = numbers_in(english) - section_numbers(text) if text else set()
+    if missing:
+        warnings = warnings + ['The Tagalog left out: ' + ', '.join(sorted(missing))]
+    return text, warnings
 
 
 def _fact_lines(facts):
