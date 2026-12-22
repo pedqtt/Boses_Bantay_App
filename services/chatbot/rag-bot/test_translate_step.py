@@ -40,6 +40,8 @@ class TranslateStepTests(unittest.TestCase):
     def test_the_upload_model_can_be_the_translator(self):
         seen = []
         def chat(**kwargs):
+            if kwargs.get('format'):
+                return SimpleNamespace(message=SimpleNamespace(content='{"wrong": [], "missing": []}'))
             seen.append(kwargs['messages'][1]['content'])
             return SimpleNamespace(message=SimpleNamespace(content='"PHP 50 po ang bayad."'))
         models = SimpleNamespace(chat=chat)
@@ -47,6 +49,19 @@ class TranslateStepTests(unittest.TestCase):
             self.assertTrue(translate.enabled())
             self.assertEqual(enrich.translated_tagalog(SECTION, models, 'Guide', summary='The fee is PHP 50.')[0], 'PHP 50 po ang bayad.')
         self.assertEqual(seen, ['English summary:\nThe fee is PHP 50.\n\nSection text:\n' + SECTION['content']])
+
+    def test_a_left_out_fact_gets_one_rewrite_then_a_note(self):
+        drafts = []
+        def chat(**kwargs):
+            if kwargs.get('format'):
+                return SimpleNamespace(message=SimpleNamespace(content='{"wrong": [], "missing": ["Released in 3 days."]}'))
+            drafts.append(kwargs['messages'][1]['content'])
+            return SimpleNamespace(message=SimpleNamespace(content='PHP 50 ang bayad.'))
+        with mock.patch.dict(os.environ, {'BB_TL_TRANSLATOR': 'gemma'}):
+            _, warnings = enrich.translated_tagalog(SECTION, SimpleNamespace(chat=chat), 'Guide', summary='The fee is PHP 50.')
+        self.assertEqual(len(drafts), 2)
+        self.assertIn('- Released in 3 days.', drafts[1])
+        self.assertIn('Not mentioned: Released in 3 days.', warnings)
 
     def test_long_summaries_end_on_a_full_sentence(self):
         self.assertEqual(verify.whole_sentences('One two. Three four five.', 15), 'One two.')

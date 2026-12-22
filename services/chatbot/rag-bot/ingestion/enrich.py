@@ -126,9 +126,32 @@ ENGLISH_SCHEMA = {'type': 'object', 'properties': {'english': {'type': 'string'}
 TRANSLATE_SYSTEM = """Translate the English summary into natural, fluent Tagalog, the way you would explain it to a neighbor at the barangay hall. Write one short paragraph of 2 to 4 sentences, with no lists or headings. Use the section text to include the fee, time and requirements, and keep every condition that goes with them (who it applies to, what they must show). Do not add anything else. Write numbers as digits, and amounts and times exactly as given (PHP 50, 10:00 PM). Reply with the Tagalog only."""
 
 
-def translate_with_model(english, models, section_text=''):
+REVIEW_SYSTEM = """Compare a Tagalog summary with the barangay document section it came from. Return JSON only: {"wrong": [...], "missing": [...]}.
+wrong: statements in the Tagalog that the section contradicts or does not say, such as a fee tied to the wrong thing.
+missing: a fee, deadline, requirement, condition or warning in the section that a resident needs and the Tagalog leaves out.
+Write each item as one short English sentence stating the correct fact from the section. Ignore wording and style. Use empty lists when there is nothing."""
+_ITEMS = {'type': 'array', 'items': {'type': 'string'}}
+REVIEW_SCHEMA = {'type': 'object', 'properties': {'wrong': _ITEMS, 'missing': _ITEMS}, 'required': ['wrong', 'missing']}
+
+
+def review_tagalog(tagalog, section, models):
+    """Facts the model says the Tagalog gets wrong or leaves out, as (wrong, missing). A help for staff, not a guarantee."""
+    response = models.chat(model=config.INGEST_MODEL, think=False, format=REVIEW_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
+                           options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 500},
+                           messages=[{'role': 'system', 'content': REVIEW_SYSTEM},
+                                     {'role': 'user', 'content': f"Section: {section['heading']}\n{section['content'][:2500]}\n\nTagalog summary:\n{tagalog}"}])
+    try:
+        found = json.loads(response.message.content)
+        return tuple([item.strip() for item in found.get(kind) or [] if item and item.strip()] for kind in ('wrong', 'missing'))
+    except (ValueError, AttributeError):
+        return [], []
+
+
+def translate_with_model(english, models, section_text='', fix=()):
     """Free-form translation beside the section's own text. Thinking is off: in testing it was slower and dropped conditions."""
     user = f'English summary:\n{english}' + (f'\n\nSection text:\n{section_text[:2500]}' if section_text else '')
+    if fix:
+        user += '\n\nMake sure these facts are included and correct:\n' + '\n'.join(f'- {item}' for item in fix)
     response = models.chat(model=config.INGEST_MODEL, think=False, keep_alive=config.CHAT_KEEP_ALIVE,
                            options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 500},
                            messages=[{'role': 'system', 'content': TRANSLATE_SYSTEM}, {'role': 'user', 'content': user}])
@@ -156,7 +179,16 @@ def translated_tagalog(section, models, doc_title, translate=None, summary=''):
         if not english or not numbers_supported(english, checked):
             return '', []
         text = plain_tagalog((translate or to_tagalog)(english))
-    text, warnings = check_tagalog(text, checked, english)
+    compare = '' if own else english  # the upload model also uses the section text, so it is meant to be longer than the summary
+    text, warnings = check_tagalog(text, checked, compare)
+    if own and text:  # one self-check and at most one rewrite; what is still open is shown to staff
+        wrong, left_out = review_tagalog(text, section, models)
+        if wrong or left_out:
+            again, notes = check_tagalog(translate_with_model(english, models, section['content'], (wrong + left_out)[:5]), checked, compare)
+            if again:
+                text, warnings = again, notes
+                wrong, left_out = review_tagalog(text, section, models)
+            warnings = warnings + [f'Check this fact: {item}' for item in wrong[:3]] + [f'Not mentioned: {item}' for item in left_out[:3]]
     missing = numbers_in(english) - section_numbers(text) if text else set()
     if missing:
         warnings = warnings + ['The Tagalog left out: ' + ', '.join(sorted(missing))]
