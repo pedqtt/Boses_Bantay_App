@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 import config
 from . import enrich as enrich_mod
+from . import translate as translate_mod
 from . import facts as facts_mod, verify
 from .index_local import embed, PREFIX_DOC
 from .parse import load_units
@@ -45,13 +46,22 @@ def enrich_section_with_facts(section, models, title):
             e['facts'], e['uncovered'] = accepted, info.get('uncovered_figures', [])
             e['card'], more = verify.clean_card(facts_mod.complete_card(e['card'], accepted, section), section['content'])
             e['card_errors'] = e['card_errors'] + more
-            if accepted and facts_mod.tagalog_enabled():
+            if accepted and facts_mod.tagalog_enabled() and not translate_mod.enabled():
                 try:
                     text, notes = enrich_mod.tagalog_from_facts(section, accepted, models, title, e.get('summary') or '')
                 except Exception:
                     text, notes = '', []
                 if text and len(notes) <= len(e.get('tl_warnings') or []) + (0 if e.get('summary_tl') else 99):
                     e['summary_tl'], e['tl_warnings'] = text, notes  # keep whichever Tagalog draft has fewer problems
+    if translate_mod.enabled() and not e.get('error'):
+        try:
+            text, notes = enrich_mod.translated_tagalog(section, models, title, translate_mod.to_tagalog)
+        except Exception:
+            text, notes = '', []
+        if text:
+            e['summary_tl'], e['tl_warnings'] = text, notes
+        else:  # keep the AI model's own Tagalog, and say so
+            e['tl_warnings'] = (e.get('tl_warnings') or []) + ['The translator did not give a usable summary; this one is from the AI model.']
     return e
 
 

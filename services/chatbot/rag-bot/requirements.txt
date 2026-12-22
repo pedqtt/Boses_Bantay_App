@@ -4,3 +4,5 @@ pypdf==6.21.2
 python-dotenv==1.2.4
 streamlit==1.66.1
 pydantic==2.14.1
+ctranslate2==4.9.4
+sentencepiece==0.2.3

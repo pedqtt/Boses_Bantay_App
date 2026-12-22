@@ -75,6 +75,14 @@ TL_SCHEMA = {'type': 'object', 'properties': {'summary_tl': {'type': 'string'}},
 
 def tagalog_summary(section, models, doc_title, english_summary=''):
     """Only the Tagalog summary, for documents uploaded before this existed. Returns (text, warnings)."""
+    from . import translate
+    if translate.enabled():
+        try:
+            text, warnings = translated_tagalog(section, models, doc_title, translate.to_tagalog)
+        except Exception:
+            text = ''
+        if text:
+            return text, warnings
     from .verify import check_tagalog, plain_tagalog
     prompt = f"Document: {doc_title}\nSection: {section['heading']}\n\n{section['content'][:2500]}"
     response = models.chat(model=config.INGEST_MODEL, think=False, format=TL_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
@@ -94,6 +102,28 @@ Keep amounts and times exactly as given. Keep words residents say in English (ba
 For a SERVICE: what it is and who may apply, what to bring, then fee and how long. For a RULE: what is not allowed and when, the exceptions, then the penalty.
 Use simple words residents text: "maaari" -> "puwede"; "kinakailangan" -> "kailangan"; "nararapat" -> "dapat"; "upang" -> "para"; "sapagkat" -> "kasi"; "kasalukuyan" -> "ngayon"; "naninirahan" -> "nakatira".
 No greeting, no "Sa Tagalog", never talk about "the section" or "the document"."""
+
+
+ENGLISH_SYSTEM = """You restate ONE section of a barangay document for residents, ready to be translated. Return JSON only: {"english": "..."}.
+Write 2 or 3 very short sentences in plain English: who it is for or what is not allowed, what to bring, the fee or penalty, and how long it takes.
+The translator only handles very simple words: say "can get" (never "may apply"), "you get it in 3 working days" (never "release takes"),
+"tell" (never "report" as a command), "ask them" (never "confront"), "curfew" and "valid ID" as written. One idea per sentence.
+Copy every amount, time and day exactly. Never add facts. No greeting, no abbreviations, never talk about "the section" or "the document"."""
+ENGLISH_SCHEMA = {'type': 'object', 'properties': {'english': {'type': 'string'}}, 'required': ['english']}
+
+
+def translated_tagalog(section, models, doc_title, translate):
+    """English with the key facts from the AI model, then a translator, then the same code checks. Returns (text, warnings)."""
+    from .verify import check_tagalog, plain_tagalog, numbers_supported
+    response = models.chat(model=config.INGEST_MODEL, think=False, format=ENGLISH_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
+                           options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 400},
+                           messages=[{'role': 'system', 'content': ENGLISH_SYSTEM},
+                                     {'role': 'user', 'content': f"Document: {doc_title}\nSection: {section['heading']}\n\n{section['content'][:2500]}"}])
+    english = (json.loads(response.message.content).get('english') or '').strip()
+    checked = section['heading'] + '\n' + section['content']
+    if not english or not numbers_supported(english, checked):
+        return '', []
+    return check_tagalog(plain_tagalog(translate(english)), checked, english)
 
 
 def _fact_lines(facts):
