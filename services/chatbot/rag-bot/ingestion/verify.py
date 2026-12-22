@@ -93,6 +93,26 @@ ENGLISH_GLUE = {'the', 'and', 'is', 'are', 'of', 'to', 'for', 'with', 'will', 'm
                 'from', 'by', 'this', 'that', 'it', 'you', 'your', 'can', 'if', 'or', 'an', 'a', 'in', 'not', 'only'}
 
 
+# Swaps that keep the sentence grammatical; anything less certain is left for the reviewer.
+PLAIN_WORDS = {'maaari': 'puwede', 'maaaring': 'puwedeng', 'kinakailangan': 'kailangan', 'nararapat': 'dapat', 'upang': 'para',
+               'sapagkat': 'dahil', 'naninirahan': 'nakatira', 'tanggapan': 'opisina'}
+
+
+def plain_tagalog(text):
+    """For wording the AI wrote, never for what staff typed: one "po" per summary, and everyday words for deep ones."""
+    def swap(match):
+        word = PLAIN_WORDS[match.group().lower()]
+        return word.capitalize() if match.group()[0].isupper() else word
+    text = re.sub(r'\b(' + '|'.join(PLAIN_WORDS) + r')\b', swap, text or '', flags=re.I)
+    opened = re.sub(r'^\s*po\b[\s,.!]*', '', text, flags=re.I)  # a sentence never starts with "Po"
+    if opened != text:
+        text = opened[:1].upper() + opened[1:]
+    first = re.search(r'\bpo\b', text, re.I)
+    if first:
+        text = text[:first.end()] + re.sub(r'\s*\bpo\b', '', text[first.end():], flags=re.I)
+    return text
+
+
 def word_list():
     import json
     from pathlib import Path

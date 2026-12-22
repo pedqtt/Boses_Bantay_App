@@ -24,6 +24,7 @@
  ],
  "never": [
   {"text": "magandang araw", "why": "greeting filler"},
+  {"text": "naglalayong", "why": "too formal; say \"para\""},
   {"text": "sa tagalog", "why": "stray label"},
   {"text": "ang seksyon na ito", "why": "talks about the document instead of the rule"},
   {"text": "this section", "why": "talks about the document instead of the rule"},
