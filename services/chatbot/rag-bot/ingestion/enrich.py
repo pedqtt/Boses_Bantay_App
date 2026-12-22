@@ -111,10 +111,7 @@ Copy every amount, time and day exactly. Never add facts. No greeting, no abbrev
 ENGLISH_SCHEMA = {'type': 'object', 'properties': {'english': {'type': 'string'}}, 'required': ['english']}
 
 
-TRANSLATE_SYSTEM = """Translate the text into simple, everyday Tagalog that barangay residents use when they text. Return JSON only: {"summary_tl": "..."}.
-Translate only the text: same facts, nothing added or left out, one version, no introduction.
-Short sentences. Keep the words people say in English: barangay clearance, permit, requirements, valid ID, community tax certificate (cedula), fee, same day.
-Never use deep or formal words. Use "po" once, in the first sentence, never at the start. Copy amounts, times and numbers exactly."""
+TRANSLATE_SYSTEM = """Translate the text into Tagalog. Return JSON only: {"summary_tl": "..."}."""
 
 
 def translate_with_model(english, models):
