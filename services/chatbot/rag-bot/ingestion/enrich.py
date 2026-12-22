@@ -58,7 +58,8 @@ def enrich_section(section, models, doc_title, with_card=True):
         return {'summary': '', 'summary_tl': '', 'tl_warnings': [], 'questions': [], 'card': None, 'error': 'invalid_json'}
     questions = [q for q in data.get('questions', []) if isinstance(q, dict) and 6 <= len(q.get('text', '')) <= 160]
     from .verify import numbers_supported, check_tagalog, plain_tagalog
-    summary = (data.get('summary') or '').strip()[:300]
+    from .verify import whole_sentences
+    summary = whole_sentences((data.get('summary') or '').strip())
     checked = section['heading'] + '\n' + section['content']  # an ordinance number often sits only in the heading
     if not numbers_supported(summary, checked):
         summary = ''  # a summary with a figure that is not in the section is dropped, never indexed
@@ -111,31 +112,40 @@ Copy every amount, time and day exactly. Never add facts. No greeting, no abbrev
 ENGLISH_SCHEMA = {'type': 'object', 'properties': {'english': {'type': 'string'}}, 'required': ['english']}
 
 
-TRANSLATE_SYSTEM = """Translate the text into Tagalog. Do not add, remove or change any information. Return JSON only: {"summary_tl": "..."}."""
+TRANSLATE_SYSTEM = """Translate the English summary into natural, fluent Tagalog, the way you would explain it to a neighbor at the barangay hall. Write one short paragraph of 2 to 4 sentences, with no lists or headings. Use the details only to check the summary and to include the fee, time and requirements. Do not add anything else. Write numbers as digits, and amounts and times exactly as given (PHP 50, 10:00 PM). Reply with the Tagalog only."""
 
 
-def translate_with_model(english, models):
-    response = models.chat(model=config.INGEST_MODEL, think=False, format=TL_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
-                           options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 500},
-                           messages=[{'role': 'system', 'content': TRANSLATE_SYSTEM}, {'role': 'user', 'content': english}])
-    return json.loads(response.message.content).get('summary_tl') or ''
+def translate_with_model(english, models, details=''):
+    """Free-form translation with thinking on: fluent wording matters here, and code checks the figures afterwards."""
+    user = f'English summary:\n{english}' + (f'\n\nDetails:\n{details}' if details else '')
+    response = models.chat(model=config.INGEST_MODEL, think=True, keep_alive=config.CHAT_KEEP_ALIVE,
+                           options={'temperature': 0.4, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 3000},
+                           messages=[{'role': 'system', 'content': TRANSLATE_SYSTEM}, {'role': 'user', 'content': user}])
+    return (response.message.content or '').replace('**', '').strip().strip('"')
 
 
-def translated_tagalog(section, models, doc_title, translate=None):
-    """English with the key facts from the AI model, then a translator, then the same code checks. Returns (text, warnings)."""
+def translated_tagalog(section, models, doc_title, translate=None, summary='', facts=()):
+    """Tagalog for one section, then code checks on its figures and days. Returns (text, warnings).
+
+    The upload model translates the English summary staff see, with the checked facts beside it. The small OPUS translator
+    gets its own very short English instead, because it cannot follow the longer summary."""
+    from .translate import chosen, to_tagalog
     from .verify import check_tagalog, plain_tagalog, numbers_supported, numbers_in, section_numbers
-    response = models.chat(model=config.INGEST_MODEL, think=False, format=ENGLISH_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
-                           options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 400},
-                           messages=[{'role': 'system', 'content': ENGLISH_SYSTEM},
-                                     {'role': 'user', 'content': f"Document: {doc_title}\nSection: {section['heading']}\n\n{section['content'][:2500]}"}])
-    english = (json.loads(response.message.content).get('english') or '').strip()
-    if translate is None:
-        from .translate import chosen, to_tagalog
-        translate = to_tagalog if chosen() == 'opus' else lambda text: translate_with_model(text, models)
     checked = section['heading'] + '\n' + section['content']
-    if not english or not numbers_supported(english, checked):
-        return '', []
-    text, warnings = check_tagalog(plain_tagalog(translate(english)), checked, english)
+    own = translate is None and chosen() != 'opus' and bool(summary)
+    if own:
+        english = summary
+        text = translate_with_model(english, models, _fact_lines(facts))
+    else:
+        response = models.chat(model=config.INGEST_MODEL, think=False, format=ENGLISH_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
+                               options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 400},
+                               messages=[{'role': 'system', 'content': ENGLISH_SYSTEM},
+                                         {'role': 'user', 'content': f"Document: {doc_title}\nSection: {section['heading']}\n\n{section['content'][:2500]}"}])
+        english = (json.loads(response.message.content).get('english') or '').strip()
+        if not english or not numbers_supported(english, checked):
+            return '', []
+        text = plain_tagalog((translate or to_tagalog)(english))
+    text, warnings = check_tagalog(text, checked, english)
     missing = numbers_in(english) - section_numbers(text) if text else set()
     if missing:
         warnings = warnings + ['The Tagalog left out: ' + ', '.join(sorted(missing))]

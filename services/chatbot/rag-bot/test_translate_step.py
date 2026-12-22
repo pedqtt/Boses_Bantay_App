@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from ingestion import enrich, translate
+from ingestion import verify, enrich, translate
 
 SECTION = {'heading': 'ID', 'content': 'The Barangay ID fee is PHP 50 and it is released in 3 days.'}
 
@@ -33,12 +33,23 @@ class TranslateStepTests(unittest.TestCase):
         _, warnings = enrich.translated_tagalog(SECTION, models, 'Guide', lambda _: 'May bayad po.')
         self.assertIn('The Tagalog left out: 50', warnings)
 
+    def test_a_spelled_out_number_may_come_back_as_a_digit(self):
+        self.assertTrue(verify.check_tagalog('Magdala ng 1 valid ID.', 'Bring one valid ID.')[0])
+        self.assertEqual(verify.check_tagalog('Magdala ng 2 valid ID.', 'Bring one valid ID.')[0], '')
+
     def test_the_upload_model_can_be_the_translator(self):
-        replies = iter([{'english': 'The fee is PHP 50.'}, {'summary_tl': 'PHP 50 po ang bayad.'}])
-        models = SimpleNamespace(chat=lambda **_: SimpleNamespace(message=SimpleNamespace(content=json.dumps(next(replies)))))
+        seen = []
+        def chat(**kwargs):
+            seen.append(kwargs['messages'][1]['content'])
+            return SimpleNamespace(message=SimpleNamespace(content='"PHP 50 po ang bayad."'))
+        models = SimpleNamespace(chat=chat)
         with mock.patch.dict(os.environ, {'BB_TL_TRANSLATOR': 'gemma'}):
             self.assertTrue(translate.enabled())
-            self.assertEqual(enrich.translated_tagalog(SECTION, models, 'Guide')[0], 'PHP 50 po ang bayad.')
+            self.assertEqual(enrich.translated_tagalog(SECTION, models, 'Guide', summary='The fee is PHP 50.')[0], 'PHP 50 po ang bayad.')
+        self.assertEqual(seen, ['English summary:\nThe fee is PHP 50.'])
+
+    def test_long_summaries_end_on_a_full_sentence(self):
+        self.assertEqual(verify.whole_sentences('One two. Three four five.', 15), 'One two.')
 
     def test_invented_english_is_never_translated(self):
         self.assertEqual(enrich.translated_tagalog(SECTION, model('The fee is PHP 90.'), 'Guide', self.fail), ('', []))

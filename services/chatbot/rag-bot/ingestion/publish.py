@@ -55,7 +55,7 @@ def enrich_section_with_facts(section, models, title):
                     e['summary_tl'], e['tl_warnings'] = text, notes  # keep whichever Tagalog draft has fewer problems
     if translate_mod.enabled() and not e.get('error'):
         try:
-            text, notes = enrich_mod.translated_tagalog(section, models, title)
+            text, notes = enrich_mod.translated_tagalog(section, models, title, summary=e.get('summary') or '', facts=e.get('facts') or [])
         except Exception:
             text, notes = '', []
         if text:

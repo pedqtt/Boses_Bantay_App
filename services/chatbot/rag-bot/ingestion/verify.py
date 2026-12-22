@@ -152,16 +152,29 @@ def relevant_words(section_text):
     return [e for e in word_list().get('entries', []) if (' ' + e['en'].lower()) in section]
 
 
+def whole_sentences(text, limit=600):
+    """A long summary is cut after its last full sentence, never mid-sentence."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(mark) for mark in ('. ', '! ', '? '))
+    return cut[:end + 1] if end > 0 else cut
+
+
+NUMBER_WORDS = ('one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten')
+
+
 def check_tagalog(text, section_text, english_summary=''):
     """Code-only checks for an AI-written Tagalog summary.
 
     Returns (text, warnings). text is '' when it must not be used (a figure or a day that is not in the section).
     Warnings are shown to staff in the review screen; they do not block saving.
     """
-    text = ' '.join((text or '').split())[:600]
+    text = whole_sentences(' '.join((text or '').split()), 900)
     if not text:
         return '', []
-    if not numbers_supported(text, section_text):
+    spelled = ' '.join(str(n) for n, word in enumerate(NUMBER_WORDS, 1) if re.search(rf'\b{word}\b', section_text, re.I))
+    if not numbers_supported(text, f'{section_text}\n{spelled}'):  # "one valid ID" may come back as "1 valid ID"
         return '', ['Dropped: it had a number that is not in the section.']
     words = re.findall(r"[a-zñ]+", text.lower())
     section_words = set(re.findall(r"[a-zñ]+", norm(section_text)))
