@@ -123,22 +123,22 @@ Copy every amount, time and day exactly. Never add facts. No greeting, no abbrev
 ENGLISH_SCHEMA = {'type': 'object', 'properties': {'english': {'type': 'string'}}, 'required': ['english']}
 
 
-TRANSLATE_SYSTEM = """Translate the English summary into natural, fluent Tagalog, the way you would explain it to a neighbor at the barangay hall. Write one short paragraph of 2 to 4 sentences, with no lists or headings. Use the details only to check the summary and to include the fee, time and requirements. Do not add anything else. Write numbers as digits, and amounts and times exactly as given (PHP 50, 10:00 PM). Reply with the Tagalog only."""
+TRANSLATE_SYSTEM = """Translate the English summary into natural, fluent Tagalog, the way you would explain it to a neighbor at the barangay hall. Write one short paragraph of 2 to 4 sentences, with no lists or headings. Use the section text to include the fee, time and requirements, and keep every condition that goes with them (who it applies to, what they must show). Do not add anything else. Write numbers as digits, and amounts and times exactly as given (PHP 50, 10:00 PM). Reply with the Tagalog only."""
 
 
-def translate_with_model(english, models, details=''):
-    """Free-form translation with thinking on: fluent wording matters here, and code checks the figures afterwards."""
-    user = f'English summary:\n{english}' + (f'\n\nDetails:\n{details}' if details else '')
-    response = models.chat(model=config.INGEST_MODEL, think=True, keep_alive=config.CHAT_KEEP_ALIVE,
-                           options={'temperature': 0.4, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 3000},
+def translate_with_model(english, models, section_text=''):
+    """Free-form translation beside the section's own text. Thinking is off: in testing it was slower and dropped conditions."""
+    user = f'English summary:\n{english}' + (f'\n\nSection text:\n{section_text[:2500]}' if section_text else '')
+    response = models.chat(model=config.INGEST_MODEL, think=False, keep_alive=config.CHAT_KEEP_ALIVE,
+                           options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 500},
                            messages=[{'role': 'system', 'content': TRANSLATE_SYSTEM}, {'role': 'user', 'content': user}])
     return (response.message.content or '').replace('**', '').strip().strip('"')
 
 
-def translated_tagalog(section, models, doc_title, translate=None, summary='', facts=()):
+def translated_tagalog(section, models, doc_title, translate=None, summary=''):
     """Tagalog for one section, then code checks on its figures and days. Returns (text, warnings).
 
-    The upload model translates the English summary staff see, with the checked facts beside it. The small OPUS translator
+    The upload model translates the English summary staff see, with the section's own text beside it. The small OPUS translator
     gets its own very short English instead, because it cannot follow the longer summary."""
     from .translate import chosen, to_tagalog
     from .verify import check_tagalog, plain_tagalog, numbers_supported, numbers_in, section_numbers
@@ -146,7 +146,7 @@ def translated_tagalog(section, models, doc_title, translate=None, summary='', f
     own = translate is None and chosen() != 'opus' and bool(summary)
     if own:
         english = summary
-        text = translate_with_model(english, models, _fact_lines(facts))
+        text = translate_with_model(english, models, section['content'])
     else:
         response = models.chat(model=config.INGEST_MODEL, think=False, format=ENGLISH_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
                                options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 400},

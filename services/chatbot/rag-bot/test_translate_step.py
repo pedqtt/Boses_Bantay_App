@@ -46,7 +46,7 @@ class TranslateStepTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {'BB_TL_TRANSLATOR': 'gemma'}):
             self.assertTrue(translate.enabled())
             self.assertEqual(enrich.translated_tagalog(SECTION, models, 'Guide', summary='The fee is PHP 50.')[0], 'PHP 50 po ang bayad.')
-        self.assertEqual(seen, ['English summary:\nThe fee is PHP 50.'])
+        self.assertEqual(seen, ['English summary:\nThe fee is PHP 50.\n\nSection text:\n' + SECTION['content']])
 
     def test_long_summaries_end_on_a_full_sentence(self):
         self.assertEqual(verify.whole_sentences('One two. Three four five.', 15), 'One two.')
