@@ -9,7 +9,7 @@ import re
 import config
 
 SYSTEM = """You prepare barangay documents for a search system. Read ONE section and return JSON only.
-- summary: one plain sentence saying what the section tells a resident (in the language most of the section is written in).
+- summary: one plain sentence saying what the section tells a resident (always in English, even when the section is in Tagalog).
 - summary_tl: 2 short sentences (a third only if facts would be left out) in the simple Tagalog or Taglish people speak every day. Be polite but use "po" only ONCE, in the first sentence, and never start with "Po". Say each thing once, with no introduction telling a resident what this section says, including its key facts: fees, days, times, requirements, offices. Keep words residents say in English (barangay clearance, permit, requirements, valid ID). Copy numbers as digits and day names exactly as the section writes them. Never add facts.
 - summary_tl wording: Use simple, common words that a resident would text, never deep or formal Tagalog. Swap: "nararapat" -> "dapat"; "kinakailangan" -> "kailangan"; "maaari" -> "puwede"; "sapagkat" -> "kasi"; "upang" -> "para"; "nawa" -> "sana"; "itinakda" -> "nakalagay"; "isinasagawa" -> "ginagawa"; "pagpapatupad" -> "pagsunod"; "kasalukuyan" -> "ngayon"; "naninirahan" -> "nakatira"; "salapi" -> "pera"; "halaga" -> "presyo o bayad"; "tanggapan" -> "opisina"; "kawani" -> "staff"; "paglabag" -> "violation o pagsuway"; "karampatang" -> "tamang"; "alinsunod sa" -> "ayon sa"; "nabanggit" -> "sinabi"; "pagsusumite" -> "pag-submit"; "itataguyod" -> "gagawin".
 - questions: 6 short questions a resident might really ask that THIS section answers: 2 in English, 2 in Tagalog, 2 in Taglish (Tagalog and English mixed, as people text). Everyday words, not legal wording. Never ask about facts the section does not contain.
@@ -41,14 +41,25 @@ NO_CARD_SCHEMA = {'type': 'object', 'properties': {k: v for k, v in SCHEMA['prop
                   'required': ['summary', 'summary_tl', 'questions']}
 
 
+def without_tagalog(system, schema):
+    """The same request minus the Tagalog summary and its rules, for when Tagalog is written in its own step."""
+    return ('\n'.join(line for line in system.split('\n') if 'summary_tl' not in line),
+            {**schema, 'properties': {k: v for k, v in schema['properties'].items() if k != 'summary_tl'},
+             'required': [k for k in schema['required'] if k != 'summary_tl']})
+
+
 def enrich_section(section, models, doc_title, with_card=True):
     """with_card=False when cards are built from quote-checked facts instead (shorter reply, faster upload)."""
     prompt = f"Document: {doc_title}\nSection: {section['heading']}\n\n{section['content'][:2500]}"
+    from .translate import chosen
+    system, schema = (SYSTEM, SCHEMA) if with_card else (NO_CARD_SYSTEM, NO_CARD_SCHEMA)
+    if chosen() == 'gemma':
+        system, schema = without_tagalog(system, schema)
     data = None
     for attempt in range(2):  # a second try with more room fixes a truncated reply
-        response = models.chat(model=config.INGEST_MODEL, think=False, format=SCHEMA if with_card else NO_CARD_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
+        response = models.chat(model=config.INGEST_MODEL, think=False, format=schema, keep_alive=config.CHAT_KEEP_ALIVE,
                                options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 1200 + 600 * attempt},
-                               messages=[{'role': 'system', 'content': SYSTEM if with_card else NO_CARD_SYSTEM}, {'role': 'user', 'content': prompt}])
+                               messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': prompt}])
         try:
             data = json.loads(response.message.content)
             break

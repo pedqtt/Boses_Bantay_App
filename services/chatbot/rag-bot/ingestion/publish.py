@@ -60,8 +60,8 @@ def enrich_section_with_facts(section, models, title):
             text, notes = '', []
         if text:
             e['summary_tl'], e['tl_warnings'] = text, notes
-        else:  # keep the AI model's own Tagalog, and say so
-            e['tl_warnings'] = (e.get('tl_warnings') or []) + ['The translator did not give a usable summary; this one is from the AI model.']
+        else:  # keep the AI model's own Tagalog if there is one, and say so
+            e['tl_warnings'] = (e.get('tl_warnings') or []) + ['The translator did not give a usable summary' + ('; this one is from the AI model.' if e.get('summary_tl') else '; write one or leave it out.')]
     return e
 
 
