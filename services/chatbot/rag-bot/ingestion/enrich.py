@@ -78,7 +78,7 @@ def tagalog_summary(section, models, doc_title, english_summary=''):
     from . import translate
     if translate.enabled():
         try:
-            text, warnings = translated_tagalog(section, models, doc_title, translate.to_tagalog)
+            text, warnings = translated_tagalog(section, models, doc_title)
         except Exception:
             text = ''
         if text:
@@ -106,13 +106,25 @@ No greeting, no "Sa Tagalog", never talk about "the section" or "the document"."
 
 ENGLISH_SYSTEM = """You restate ONE section of a barangay document for residents, ready to be translated. Return JSON only: {"english": "..."}.
 Write 2 or 3 very short sentences in plain English: who it is for or what is not allowed, what to bring, the fee or penalty, and how long it takes.
-The translator only handles very simple words: say "can get" (never "may apply"), "you get it in 3 working days" (never "release takes"),
-"tell" (never "report" as a command), "ask them" (never "confront"), "curfew" and "valid ID" as written. One idea per sentence.
+Use simple words. One idea per sentence.
 Copy every amount, time and day exactly. Never add facts. No greeting, no abbreviations, never talk about "the section" or "the document"."""
 ENGLISH_SCHEMA = {'type': 'object', 'properties': {'english': {'type': 'string'}}, 'required': ['english']}
 
 
-def translated_tagalog(section, models, doc_title, translate):
+TRANSLATE_SYSTEM = """Translate the text into simple, everyday Tagalog that barangay residents use when they text. Return JSON only: {"summary_tl": "..."}.
+Translate only the text: same facts, nothing added or left out, one version, no introduction.
+Short sentences. Keep the words people say in English: barangay clearance, permit, requirements, valid ID, community tax certificate (cedula), fee, same day.
+Never use deep or formal words. Use "po" once, in the first sentence, never at the start. Copy amounts, times and numbers exactly."""
+
+
+def translate_with_model(english, models):
+    response = models.chat(model=config.INGEST_MODEL, think=False, format=TL_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
+                           options={'temperature': 0, 'num_ctx': max(config.CHAT_NUM_CTX, 6144), 'num_predict': 500},
+                           messages=[{'role': 'system', 'content': TRANSLATE_SYSTEM}, {'role': 'user', 'content': english}])
+    return json.loads(response.message.content).get('summary_tl') or ''
+
+
+def translated_tagalog(section, models, doc_title, translate=None):
     """English with the key facts from the AI model, then a translator, then the same code checks. Returns (text, warnings)."""
     from .verify import check_tagalog, plain_tagalog, numbers_supported
     response = models.chat(model=config.INGEST_MODEL, think=False, format=ENGLISH_SCHEMA, keep_alive=config.CHAT_KEEP_ALIVE,
@@ -120,6 +132,9 @@ def translated_tagalog(section, models, doc_title, translate):
                            messages=[{'role': 'system', 'content': ENGLISH_SYSTEM},
                                      {'role': 'user', 'content': f"Document: {doc_title}\nSection: {section['heading']}\n\n{section['content'][:2500]}"}])
     english = (json.loads(response.message.content).get('english') or '').strip()
+    if translate is None:
+        from .translate import chosen, to_tagalog
+        translate = to_tagalog if chosen() == 'opus' else lambda text: translate_with_model(text, models)
     checked = section['heading'] + '\n' + section['content']
     if not english or not numbers_supported(english, checked):
         return '', []

@@ -28,6 +28,13 @@ class TranslateStepTests(unittest.TestCase):
         text, warnings = enrich.translated_tagalog(SECTION, model('The fee is PHP 50.'), 'Guide', lambda _: 'Ang bayad ay PHP 500.')
         self.assertEqual((text, bool(warnings)), ('', True))
 
+    def test_the_upload_model_can_be_the_translator(self):
+        replies = iter([{'english': 'The fee is PHP 50.'}, {'summary_tl': 'PHP 50 po ang bayad.'}])
+        models = SimpleNamespace(chat=lambda **_: SimpleNamespace(message=SimpleNamespace(content=json.dumps(next(replies)))))
+        with mock.patch.dict(os.environ, {'BB_TL_TRANSLATOR': 'gemma'}):
+            self.assertTrue(translate.enabled())
+            self.assertEqual(enrich.translated_tagalog(SECTION, models, 'Guide')[0], 'PHP 50 po ang bayad.')
+
     def test_invented_english_is_never_translated(self):
         self.assertEqual(enrich.translated_tagalog(SECTION, model('The fee is PHP 90.'), 'Guide', self.fail), ('', []))
 

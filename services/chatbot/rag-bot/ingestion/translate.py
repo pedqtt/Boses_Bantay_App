@@ -13,9 +13,14 @@ def model_dir():
     return Path(os.getenv('BB_OPUS_DIR') or os.getenv('OPUS_DIR') or Path.home() / 'Downloads/BOSES_BANTAY/models/opus-mt-en-tl-ct2')
 
 
+def chosen():
+    """'gemma' (the upload model translates), 'opus', or '' when there is no separate translation step."""
+    name = (os.getenv('BB_TL_TRANSLATOR') or os.getenv('TL_TRANSLATOR') or '').strip().lower()
+    return name if name == 'gemma' or (name == 'opus' and (model_dir() / 'model.bin').is_file()) else ''
+
+
 def enabled():
-    chosen = (os.getenv('BB_TL_TRANSLATOR') or os.getenv('TL_TRANSLATOR') or '').strip().lower()
-    return chosen == 'opus' and (model_dir() / 'model.bin').is_file()
+    return bool(chosen())
 
 
 # Mistakes this model makes on barangay wording, seen in testing. Staff can add to the list.
