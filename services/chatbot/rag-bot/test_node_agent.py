@@ -190,13 +190,13 @@ class NodeAgentTests(unittest.TestCase):
     def test_local_health_reads_services_and_models(self):
         def opener(url, timeout=None):
             if url.endswith('/api/tags'):
-                return _Response(json.dumps({'models': [{'name': 'qwen3:4b'}, {'name': 'nomic-embed-text:latest'}]}).encode())
+                return _Response(json.dumps({'models': [{'name': 'gemma4:e4b'}, {'name': 'bge-m3:latest'}]}).encode())
             if url.endswith(':8000/health'):
                 raise OSError('whisper down')
             return _Response(b'{}')
         health, models = local_health({}, opener)
-        self.assertEqual(health, {'gateway': 'online', 'whisper': 'offline', 'ollama': 'online', 'ready': False})
-        self.assertIn('qwen3:4b', models['installed'])
+        self.assertEqual(health, {'gateway': 'online', 'whisper': 'offline', 'ollama': 'online', 'bot': 'online', 'ready': False})
+        self.assertIn('gemma4:e4b', models['installed'])
 
 
 if __name__ == '__main__':

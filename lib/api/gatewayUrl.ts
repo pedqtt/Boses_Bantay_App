@@ -1,3 +1,4 @@
+import Constants from "expo-constants";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
 /**
@@ -35,11 +36,31 @@ async function sharedAddress(): Promise<string> {
   }
 }
 
+/**
+ * Testing with Expo only: the laptop that serves the app over Wi-Fi also runs the chatbot, so use it directly.
+ * Some Wi-Fi networks have a broken IPv6 connection. Android tries IPv6 first for the public (Ngrok) address and
+ * waits there until the request times out. Installed apps never use this; they always use the shared address.
+ */
+async function expoComputer(): Promise<string> {
+  const host = __DEV__ ? Constants.expoConfig?.hostUri?.split(":")[0] ?? "" : "";
+  if (!/^(?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(host)) return "";
+  const url = `http://${host}:8503`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2_500);
+  try {
+    const response = await fetch(`${url}/health`, { signal: controller.signal });
+    return response.ok && (await response.json())?.service === "boses-rag-mobile" ? url : "";
+  } catch {
+    return "";
+  } finally { clearTimeout(timer); }
+}
+
 /** The shared gateway address (cached for a few minutes). Empty when none is configured. */
 export async function gatewayUrl(options?: { refresh?: boolean }): Promise<string> {
   if (!options?.refresh && cached && Date.now() - cached.at < CACHE_MS) return cached.url;
   if (!pending) {
-    pending = sharedAddress()
+    pending = expoComputer()
+      .then((nearby) => nearby || sharedAddress())
       .then((url) => {
         if (url) cached = { url, at: Date.now() };
         return url || cached?.url || BUILT_IN;

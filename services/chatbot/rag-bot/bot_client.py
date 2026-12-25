@@ -1,0 +1,98 @@
+"""Sends mobile questions to the Barangay Bot service (bot-v2) on this computer.
+
+The Chatbot API checks the resident's sign-in and owns the chat session. Recent questions stay in memory only
+(30 minutes) and are never saved.
+"""
+from collections import OrderedDict
+import json
+import re
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+URL = 'http://127.0.0.1:8765'
+TIMEOUT = 150  # the app itself gives up after 180 seconds
+KEEP_SECONDS, KEEP_CHATS, KEEP_MESSAGES = 1800, 128, 6
+
+
+class BotUnavailable(Exception):
+    """The bot is turned off or failed."""
+
+
+def redact_personal_text(text):
+    """Remove explicit personal fields from a question before it is passed on."""
+    text = re.sub(r'(?i)\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b', '[private]', text)
+    text = re.sub(r'(?i)\b(?:my name is|name\s*:|pangalan ko(?: ay)?|ako si)\s+.*?(?=\s+(?:and|at|please|paki)\b|[.!?\n]|$)', '[private]', text)
+    text = re.sub(r'(?i)\b(?:my address(?: is)?|address\s*:|tirahan ko(?: ay)?|nakatira (?:ako|kami) sa)\s*[^\n]*', '[private]', text)
+    text = re.sub(r'(?i)\b(?:id(?: number)?|id no\.?|numero ng id)\s*[:#-]?\s*(?=[a-z0-9-]*\d)[a-z0-9-]{4,}', '[private]', text)
+    return re.sub(r'(?<!\w)\+?\d(?:[\s()-]*\d){6,}(?!\w)', '[private]', text)
+
+
+class BotClient:
+    def __init__(self, url=URL, opener=urlopen, clock=time.monotonic):
+        self.url, self.opener, self.clock = url, opener, clock
+        self.chats, self.lock = OrderedDict(), threading.Lock()
+
+    def _post(self, path, payload, timeout, token=''):
+        # The sign-in goes along so that the bot reads the documents as this resident.
+        headers = {'Content-Type': 'application/json', **({'Authorization': 'Bearer ' + token} if token else {})}
+        request = Request(self.url + path, data=json.dumps(payload).encode('utf-8'), headers=headers)
+        try:
+            with self.opener(request, timeout=timeout) as response:
+                return json.loads(response.read(1024 * 1024))
+        except HTTPError as error:
+            raise BotUnavailable(f'HTTP {error.code}') from None
+        except TimeoutError:
+            raise  # it was reached but is too slow
+        except (URLError, OSError, ValueError) as error:
+            if isinstance(getattr(error, 'reason', None), TimeoutError):
+                raise TimeoutError from None
+            raise BotUnavailable(type(error).__name__) from None
+
+    def history(self, key):
+        with self.lock:
+            now = self.clock()
+            for old in [k for k, (at, _) in self.chats.items() if now - at > KEEP_SECONDS]:
+                del self.chats[old]
+            return list(self.chats.get(key, (now, []))[1])
+
+    def remember(self, key, question, answer):
+        turns = (self.history(key) + [{'role': 'user', 'content': question}, {'role': 'assistant', 'content': answer}])[-KEEP_MESSAGES:]
+        with self.lock:
+            self.chats[key] = (self.clock(), turns)
+            self.chats.move_to_end(key)
+            while len(self.chats) > KEEP_CHATS:
+                self.chats.popitem(last=False)
+
+    def ask(self, key, question, token=''):
+        """The reply in the shape the mobile app reads."""
+        body = self._post('/api/resident/chat', {'question': question, 'history': self.history(key)}, TIMEOUT, token)
+        text = body.get('text') if isinstance(body, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise BotUnavailable('empty answer')
+        text = re.sub(r'\n+Source: [^\n]*\s*$', '', text).replace('**', '').strip()  # the app shows plain text and its own source cards
+        self.remember(key, question, text)
+        tagalog = body.get('language') == 'tl'
+        return {'answer': text, 'status': 'answer', 'retryable': False, 'language': 'tagalog' if tagalog else 'english',
+                'current_step': 'answer', 'suggestions': [],
+                'sources': [{'id': number, 'documentTitle': str(s.get('document', '')), 'section': ('pahina ' if tagalog else 'page ') + str(s.get('page', '')),
+                             'excerpt': re.sub(r'^\[[^\]\n]*\]\s*', '', str(s.get('excerpt', '')))} for number, s in enumerate(body.get('sources') or [], 1)]}
+
+    def starters(self, token=''):
+        """Example questions for the empty chat screen. Any problem simply means none are shown."""
+        try:
+            found = self._post('/api/resident/starters', {}, 3, token)
+            return [q for q in found if isinstance(q, str)][:4] if isinstance(found, list) else []
+        except Exception:
+            return []
+
+    def warm(self, tries=30, wait=3):
+        """Load the models before the first question. The bot may still be starting, so try for a while."""
+        for _ in range(tries):
+            try:
+                self._post('/api/resident/warm', {}, TIMEOUT)
+                return True
+            except Exception:
+                time.sleep(wait)
+        return False

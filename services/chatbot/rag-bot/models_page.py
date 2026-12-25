@@ -12,7 +12,7 @@ from shared_config import shared_env_path
 
 TABS = {'chatbot': 'Chatbot', 'voice': 'Voice reports', 'assistant': 'Report assistant'}
 COLUMN_WIDTHS = (0, 108, 130, 124)  # model, size, status, actions
-CHAT_NOTES = {'qwen3:4b': 'Default, tested', 'qwen3:8b': 'Higher quality, more memory', 'gemma3:4b': 'Google, compact',
+CHAT_NOTES = {'gemma4:e4b': 'Default, tested', 'gemma4:e2b': 'Uses less memory', 'qwen3:8b': 'Alibaba, medium', 'qwen3:4b': 'Alibaba, small', 'gemma3:4b': 'Google, compact',
               'llama3.2:3b': 'Meta, lightweight', 'phi4-mini': 'Microsoft, lightweight',
               'qwen2.5:3b-instruct-q4_K_M': 'For low-spec computers'}
 SPEECH_NOTES = {'tiny': 'Fastest, lowest accuracy', 'base': 'Very light', 'small': 'For computers without NVIDIA',
@@ -547,7 +547,7 @@ class ModelsPage:
 
     def use(self, role, name):
         """Switch a feature to an installed model and restart its service. One click: it is easy to switch back."""
-        service_id = 'api' if role == 'chat' else 'whisper'
+        service_id = 'botv2' if role == 'chat' else 'whisper'
         previous = self.active[role]
 
         def apply(value):

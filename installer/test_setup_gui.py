@@ -137,7 +137,7 @@ class WindowFlowTests(unittest.TestCase):
                 mock.patch.object(gui, 'filedialog', fake), mock.patch.object(gui, 'kit', fake):
             fake.TclError = Exception
             fake.panel.return_value = (fake.head, fake.body)
-            fake.StringVar.return_value.get.return_value = 'qwen3:4b'
+            fake.StringVar.return_value.get.return_value = 'gemma4:e4b'
             fake.BooleanVar.return_value.get.return_value = True
             with tempfile.TemporaryDirectory() as tmp:
                 window = gui.Installer(Path(tmp, 'root'), tmp, dry_run=True)
@@ -159,15 +159,15 @@ class WindowFlowTests(unittest.TestCase):
 
 class SpaceTests(unittest.TestCase):
     def test_a_new_computer_counts_tools_libraries_models_and_caches(self):
-        need = gui.space_needed({'ollama', 'ngrok', 'packages'}, True, ['qwen3:4b', 'nomic-embed-text', 'large-v3'])
+        need = gui.space_needed({'ollama', 'ngrok', 'packages'}, True, ['gemma4:e4b', 'bge-m3', 'large-v3'])
         self.assertEqual(need['total'], need['system'] + need['folder'])
-        self.assertEqual(need['folder'], 2660 + 2382 + 262 + 2948)
+        self.assertEqual(need['folder'], 2700 + 6275 + 1106 + 2948)
         self.assertEqual(need['system'], 3472 + 24 + 1950 + 10 + 1450)
-        self.assertLess(need['total'] / 1024, 16)  # the figure the agreement promises
+        self.assertLess(need['total'] / 1024, 21)  # the figure the agreement promises
 
     def test_what_is_already_installed_is_not_counted(self):
         need = gui.space_needed({'packages'}, False, [])
-        self.assertEqual((need['total'], need['download']), (710 + 184, 184))
+        self.assertEqual((need['total'], need['download']), (750 + 184, 184))
         self.assertEqual(list(need['rows']), ['packages'])
 
 

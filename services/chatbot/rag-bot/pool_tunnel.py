@@ -13,7 +13,7 @@ passed to ngrok as the NGROK_AUTHTOKEN environment variable for that process
 only. It is never written to disk, printed, or logged.
 
 Health gating: a computer only joins the shared address while its chatbot
-gateway and Ollama answer, and leaves after several failed checks in a row,
+gateway, bot and Ollama answer, and leaves after several failed checks in a row,
 so residents are not sent to a computer that cannot reply.
 """
 from urllib.parse import urlparse
@@ -57,9 +57,9 @@ def gateway_healthy(opener=urlopen, timeout=2):
 
 
 def can_serve(health):
-    """Chat needs the gateway and Ollama. Whisper only affects voice reports."""
+    """Chat needs the gateway, the bot and Ollama. Whisper only affects voice reports."""
     health = health or {}
-    return health.get('gateway') == 'online' and health.get('ollama') == 'online'
+    return all(health.get(part) == 'online' for part in ('gateway', 'bot', 'ollama'))
 
 
 class PoolSupervisor:

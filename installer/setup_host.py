@@ -50,8 +50,8 @@ from base64 import urlsafe_b64decode
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-CHAT_MODEL = 'qwen3:4b'
-EMBED_MODEL = 'nomic-embed-text'
+CHAT_MODEL = 'gemma4:e4b'
+EMBED_MODEL = 'bge-m3'
 OLLAMA_PORT = 11435  # this install's own Ollama (the system-wide one keeps 11434)
 OLLAMA_URL = f'http://127.0.0.1:{OLLAMA_PORT}'
 WINGET_TOOLS = [  # (label, winget id, how to find it afterwards)
@@ -130,7 +130,7 @@ def build_settings(public, root, gpu, local_key=None, chat_model=None, speech_mo
         'BB_WHISPER_SERVICE_DIR': whisper_dir.as_posix(),
         'BB_WHISPER_PYTHON': (whisper_dir / 'venv' / 'Scripts' / 'python.exe').as_posix(),
         'BB_VOICE_UPSTREAM_URL': 'http://127.0.0.1:8000',
-        'BB_CHAT_MODEL': chat_model or CHAT_MODEL,
+        'BB_BOT_MODEL': chat_model or CHAT_MODEL,
         'VOICE_LLM_MODEL': chat_model or CHAT_MODEL,  # reuse the chat model for the report helpers
     }
     values.update(whisper_choice(gpu))
@@ -189,7 +189,7 @@ def copy_package(package_dir, root, say=print):
 
 
 # ------------------------------------------------------------------- runner
-PACKAGE_COUNT = {'rag-bot': 61, 'whisper-server': 42, 'whisper-server-cpu': 39}  # measured; only drives the progress bar
+PACKAGE_COUNT = {'rag-bot': 2, 'bot-v2': 45, 'whisper-server': 42, 'whisper-server-cpu': 39}  # measured; only drives the progress bar
 UNITS = {'KB': 1, 'MB': 1024, 'GB': 1024 ** 2}
 
 
@@ -412,7 +412,7 @@ def install_ngrok(runner):
 
 # ---------------------------------------------------------------- safety checks
 def venv_folders(root):
-    return ((rag_bot_dir(root), '.venv'), (Path(root) / 'whisper-server', 'venv'))
+    return ((rag_bot_dir(root), '.venv'), (rag_bot_dir(root).parent / 'bot-v2', '.venv'), (Path(root) / 'whisper-server', 'venv'))
 
 
 def lock_setup(root):
@@ -529,8 +529,8 @@ def venv_works(python):
 
 
 def make_environments(runner, root, gpu):
-    first_share = 0.2 if gpu else 0.5  # the GPU speech libraries are by far the larger download
-    for (folder, venv_name), start, share in zip(venv_folders(root), (0, first_share), (first_share, 1 - first_share)):
+    shares = (0.05, 0.2, 0.75) if gpu else (0.1, 0.4, 0.5)  # the GPU speech libraries are by far the larger download
+    for (folder, venv_name), start, share in zip(venv_folders(root), (0, shares[0], shares[0] + shares[1]), shares):
         python = folder / venv_name / 'Scripts' / 'python.exe'
         if not venv_works(python):
             runner.say(f'   creating the {folder.name} Python environment...')
@@ -559,6 +559,8 @@ def make_environments(runner, root, gpu):
         extra = ['av>=11,<17'] if folder.name == 'whisper-server' else []
         runner.run([python, '-m', 'pip', 'install', '--disable-pip-version-check', '--retries', '5', '--timeout', '60',
                     '-r', requirements, *extra], attempts=3, watch=watch)
+        if folder.name == 'bot-v2' and requirements.is_file():  # tells bot-v2/start.py that its packages are in place
+            (folder / venv_name / 'installed.sha256').write_text(hashlib.sha256(requirements.read_bytes().replace(b'\r\n', b'\n')).hexdigest(), encoding='ascii')
     runner.progress(1)
 
 
@@ -567,7 +569,7 @@ def write_settings(runner, root, public, gpu, chat_model=None, speech_model=None
     existing = env_path.read_text(encoding='utf-8-sig') if env_path.is_file() else ''
     merged = merge_env_text(existing, build_settings(public, root, gpu, chat_model=chat_model, speech_model=speech_model))
     if chat_model:  # picked in the setup window, so it replaces an earlier choice
-        for name in ('BB_CHAT_MODEL', 'VOICE_LLM_MODEL'):
+        for name in ('BB_BOT_MODEL', 'VOICE_LLM_MODEL'):
             merged = re.sub(rf'(?m)^{name}=.*$', lambda _: f'{name}={chat_model}', merged)
     if speech_model:
         merged = re.sub(r'(?m)^WHISPER_MODEL=.*$', lambda _: f'WHISPER_MODEL={speech_model}', merged)
@@ -595,7 +597,7 @@ def chosen_models(root):
         values = parse_env((Path(root) / '.env').read_text(encoding='utf-8-sig'))
     except OSError:
         return {}
-    return {key: values[name] for key, name in (('chat', 'BB_CHAT_MODEL'), ('speech', 'WHISPER_MODEL')) if values.get(name)}
+    return {key: values[name] for key, name in (('chat', 'BB_BOT_MODEL'), ('speech', 'WHISPER_MODEL')) if values.get(name)}
 
 
 def ollama_manifest(models_dir, name):

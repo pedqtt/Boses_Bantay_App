@@ -47,6 +47,22 @@ class DesktopControls:
         self.node_stop=None; self.told_background=False
         self.refresh_status(); self._schedule_status_refresh()
         self._start_node_agent()
+        threading.Thread(target=self._finish_update,daemon=True).start()
+
+    def _finish_update(self):
+        """After an update: take out the first chatbot's files and restart the services that still run the earlier version."""
+        import app_update
+        if not app_update.available():return
+        try:
+            app_update.remove_old_chatbot()
+            if not app_update.first_start_after_update():return
+            snapshot=self.controller.snapshot()
+            running=[item.id for item in self.controller.services() if item.id in ('botv2','api','whisper') and self.controller.status(item,snapshot)['running']]
+            for key in running:self.controller.stop(key)
+            for key in ('whisper','botv2','api'):
+                if key in running:self.controller.start(key)
+        except Exception as error:
+            self.controller.record_event('panel','After the update: '+str(error))
 
     def _build(self):
         dev=dev_tools.folders() if dev_tools else None
@@ -169,7 +185,7 @@ class DesktopControls:
         self.strip_label.pack(side='left',fill='x')
         self.strip_bar=ttk.Progressbar(self.start_strip,maximum=1.0,style='Blue.Horizontal.TProgressbar')
         self.start_cancel=threading.Event(); self.strip_job=None
-        order=[key for key in ('ollama','whisper','api','ngrok','docs') if key in services]
+        order=[key for key in ('ollama','whisper','botv2','api','ngrok') if key in services]
         for index,key in enumerate(order): self._add_service_card(services.pop(key),table,index)
         kit.column_lines(table,(1,2,3))
 
@@ -261,7 +277,7 @@ class DesktopControls:
         return badge,control
 
     def _add_service_card(self,service,table,index):
-        about={'ollama':'Runs the AI models','whisper':'Turns voice into text','api':'Answers the mobile app','ngrok':'Makes this computer reachable','docs':'Uploads and the knowledge base'}
+        about={'ollama':'Runs the AI models','whisper':'Turns voice into text','api':'Answers the mobile app','ngrok':'Makes this computer reachable','botv2':'Answers from the documents'}
         badge,control=self._service_row(table,service,index,about.get(service.id,''))
         def toggle(s=service):
             if self.current_states.get(s.id,{}).get('running'):self.confirm_stop(s)
@@ -270,7 +286,7 @@ class DesktopControls:
         self.service_cards[service.id]={'service':service,'badge':badge,'switch':switch}
 
     def start_needed(self):
-        self.start_services(['ollama','whisper','api','ngrok','docs'])
+        self.start_services(['ollama','whisper','botv2','api','ngrok'])
 
     def _strip(self,words,colour=TEXT,share=None,buttons=()):
         """The one line above the services that says what is happening."""
@@ -369,14 +385,14 @@ class DesktopControls:
 
     def _update_next_step(self):
         """Three steps, in order: connect, download, start. The first unfinished one gets the button."""
-        stopped=[key for key in ('ollama','whisper','api','ngrok') if not self.current_states.get(key,{}).get('running')]
+        stopped=[key for key in ('ollama','whisper','botv2','api','ngrok') if not self.current_states.get(key,{}).get('running')]
         models_done=not self.missing_models and not self.models_unknown
         done=(self.enrolled,models_done,models_done and self.enrolled and not stopped)
         details=('Connected to the Web Admin.' if self.enrolled else 'Type the one-time code from the Web Admin.',
                  'All required models are here.' if models_done else
                  self.models.current_download() if getattr(self,'models',None) and self.models.current_download() else
                  'Needed: '+', '.join(self.missing_models) if self.missing_models else 'Open Models to check what is here.',
-                 'Everything is running.' if done[2] else f'{len(stopped)} of 4 services are stopped.' if stopped else 'Services are running.')
+                 'Everything is running.' if done[2] else f'{len(stopped)} of 5 services are stopped.' if stopped else 'Services are running.')
         current=next((index for index,value in enumerate(done) if not value),None)
         for index,(step,value,detail) in enumerate(zip(self.steps,done,details)):
             step['detail'].configure(text=detail)
@@ -616,7 +632,7 @@ class DesktopControls:
     def _build_logs(self):
         toolbar=tk.Frame(self.logs_content,bg=BG); toolbar.pack(fill='x',pady=(0,kit.GAP),padx=(0,14))
         self.log_service=tk.StringVar(value='api')
-        self.log_names={'api':'Chatbot API','whisper':'Whisper','ollama':'Ollama','ngrok':'Ngrok','docs':'Documents','expo':'Expo','panel':'Control panel'}
+        self.log_names={'api':'Chatbot API','whisper':'Whisper','ollama':'Ollama','ngrok':'Ngrok','botv2':'Barangay Bot','expo':'Expo','panel':'Control panel'}
         self.log_tabs=kit.Segments(toolbar,self.log_names,self.show_logs)
         self.log_tabs.pack(side='left')
         kit.Button(toolbar,'Refresh',lambda:self.show_logs(self.log_service.get()),'quiet',width=80,height=28).pack(side='right')

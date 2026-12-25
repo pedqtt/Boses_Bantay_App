@@ -97,6 +97,7 @@ def local_health(env=None, opener=urlopen):
     gateway_ok, _ = _probe('http://127.0.0.1:8503/health', opener)
     whisper_ok, _ = _probe(whisper + '/health', opener)
     ollama_ok, tags = _probe(ollama + '/api/tags', opener)
+    bot_ok, _ = _probe('http://127.0.0.1:8765/api/config', opener)
     models = []
     if ollama_ok:
         try:
@@ -105,10 +106,10 @@ def local_health(env=None, opener=urlopen):
             models = []
     health = {'gateway': 'online' if gateway_ok else 'offline',
               'whisper': 'online' if whisper_ok else 'offline',
-              'ollama': 'online' if ollama_ok else 'offline'}
+              'ollama': 'online' if ollama_ok else 'offline',
+              'bot': 'online' if bot_ok else 'offline'}
     health['ready'] = all(value == 'online' for value in health.values())
-    return health, {'installed': models, 'chat': env.get('CHAT_MODEL') or 'qwen3:4b',
-                    'embedding': env.get('CHAT_EMBED_MODEL') or 'nomic-embed-text'}
+    return health, {'installed': models, 'chat': env.get('BOT_MODEL') or 'gemma4:e4b', 'embedding': 'bge-m3'}
 
 
 # ------------------------------------------------------------------ agent

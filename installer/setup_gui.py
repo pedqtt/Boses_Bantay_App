@@ -121,7 +121,7 @@ TERMS = (
     ('System Requirements',
      ('Windows 10 or 11 with an internet connection.',
       'Python 3.10 to 3.12 (installed automatically if absent).',
-      'A new computer needs up to 16 GB of free disk space, including the AI models.',
+      'A new computer needs up to 21 GB of free disk space, including the AI models.',
       'An NVIDIA graphics card is optional and speeds up transcription.')),
     ('Third-Party Software',
      ('Setup will install, where absent, Python, Ollama (AI model engine), Ngrok (public service address), '
@@ -160,8 +160,8 @@ SIDE_WIDTH, ROW = 212, 46  # the step list
 SPARE_MB = 1024  # room to leave free beyond the measured sizes
 # Measured sizes in MB: (download, space on disk). Tools and libraries from their publishers, December 2026.
 SIZES = {'ollama': (1950, 3472), 'ngrok': (10, 24),
-         'libraries-gpu': (1450, 2660), 'libraries-cpu': (184, 710)}
-MODEL_MB = {'qwen3:4b': 2382, 'nomic-embed-text': 262, 'small': 464, 'large-v3': 2948}
+         'libraries-gpu': (1450, 2700), 'libraries-cpu': (184, 750)}
+MODEL_MB = {'gemma4:e4b': 6275, 'bge-m3': 1106, 'small': 464, 'large-v3': 2948}
 TOOLS = ('ollama', 'ngrok')
 PRESENT_MB = {'python': 145, 'winget': 145}  # always there by the time this window opens; never added to the total
 

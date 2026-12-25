@@ -27,6 +27,7 @@ export const CHAT_CATEGORIES = menu.categories.map((category) => ({
 
 // Legacy shared key: optional. Stateless hosts authenticate the signed-in resident instead.
 // The gateway address itself is read at run time (lib/api/gatewayUrl.ts).
+const NO_ANSWER = "Mahina ang koneksyon o hindi sumasagot ang Barangay-Bot. Pakisubukan muli.";
 const legacyKey = () => process.env.EXPO_PUBLIC_RAG_API_KEY?.trim() || "";
 
 async function request(url: string, key: string, path: string, payload: object, timeoutMs = 180_000): Promise<any> {
@@ -46,14 +47,15 @@ async function request(url: string, key: string, path: string, payload: object, 
     }
     return body;
   } catch (error) {
-    if (controller.signal.aborted) throw new Error("Matagal sumagot ang Barangay-Bot. Subukan muli.");
+    // Opening a chat session is safe to repeat, so a stuck connection gets a second try.
+    if (controller.signal.aborted) throw new RetryableGatewayError(NO_ANSWER);
     if (error instanceof TypeError) throw new RetryableGatewayError("Hindi makakonekta sa Barangay-Bot. Pakisuri ang internet at server.");
     throw error;
   } finally { clearTimeout(timer); }
 }
 
 export async function openBotSession(): Promise<{ sessionId: string; starters: string[] }> {
-  const body = await withGatewayRetry((url) => request(url, legacyKey(), "/api/session", {}, 15_000));
+  const body = await withGatewayRetry((url) => request(url, legacyKey(), "/api/session", {}, 20_000));
   if (typeof body?.session_id !== "string" || !/^[a-f0-9]{32}\.[a-f0-9]{64}$/.test(body.session_id)) {
     throw new Error("Hindi makagawa ng chat session. Subukan muli.");
   }
@@ -67,6 +69,9 @@ export async function openBotSession(): Promise<{ sessionId: string; starters: s
 export async function createBotSession(): Promise<string> {
   return (await openBotSession()).sessionId;
 }
+
+const FIRST_SIGNAL_MS = 30_000; // connecting and signing in on a slow network
+const SILENCE_MS = 20_000;
 
 export type ChatStreamEvent = { type: "delta"; text: string } | { type: "reset" };
 
@@ -101,9 +106,9 @@ export async function sendBotMessage(
   onStreamEvent?: (event: ChatStreamEvent) => void,
 ): Promise<ChatMessage> {
   const authHeaders = await gatewayHeaders(legacyKey());
-  // Retried once only when nothing was streamed yet (no host answered), so a
-  // question is never answered twice.
-  return withGatewayRetry((url) => streamOnce(url, authHeaders, text, sessionId, onStreamEvent));
+  // Both tries carry the same id, so the server continues the first question instead of answering it twice.
+  const requestId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12).padEnd(10, "0")}`;
+  return withGatewayRetry((url) => streamOnce(url, authHeaders, text, sessionId, requestId, onStreamEvent));
 }
 
 function streamOnce(
@@ -111,6 +116,7 @@ function streamOnce(
   authHeaders: Record<string, string>,
   text: string,
   sessionId: string,
+  requestId: string,
   onStreamEvent?: (event: ChatStreamEvent) => void,
 ): Promise<ChatMessage> {
   const xhr = new XMLHttpRequest();
@@ -119,9 +125,21 @@ function streamOnce(
   let pending = "";
   let result: any = null;
   let streamFailure: string | null = null;
+  let shown = false; // part of the answer is already on screen
+  let watch: ReturnType<typeof setTimeout> | undefined;
 
   return new Promise<ChatMessage>((resolve, reject) => {
-    const fail = (message: string) => reject(new Error(message));
+    const fail = (message: string) => { clearTimeout(watch); reject(new Error(message)); };
+    const failConnection = (message: string) => {
+      clearTimeout(watch);
+      reject(shown ? new Error(message) : new RetryableGatewayError(message));
+    };
+    // The server signals every 5 seconds while a question waits or is being answered. Silence means the connection
+    // is lost, so try again soon instead of after the full time limit.
+    const expectSignal = (ms: number) => {
+      clearTimeout(watch);
+      watch = setTimeout(() => { failConnection(NO_ANSWER); xhr.abort(); }, ms);
+    };
     const consume = () => {
       const responseText = xhr.responseText || "";
       pending += responseText.slice(cursor);
@@ -130,11 +148,13 @@ function streamOnce(
       while ((boundary = pending.indexOf("\n\n")) >= 0) {
         const frame = pending.slice(0, boundary);
         pending = pending.slice(boundary + 2);
+        if (frame.startsWith(":")) { expectSignal(SILENCE_MS); continue; }
         const dataLine = frame.split(/\r?\n/).find((line) => line.startsWith("data:"));
         if (!dataLine) continue;
         try {
           const event = JSON.parse(dataLine.slice(5).trim());
           if (event.type === "delta" && typeof event.text === "string") {
+            shown = true;
             onStreamEvent?.({ type: "delta", text: event.text });
           } else if (event.type === "reset") {
             onStreamEvent?.({ type: "reset" });
@@ -154,8 +174,11 @@ function streamOnce(
     xhr.setRequestHeader("Content-Type", "application/json");
     for (const [name, value] of Object.entries(authHeaders)) xhr.setRequestHeader(name, value);
     xhr.onprogress = consume;
+    // Older servers send no signals: once their headers arrive, only the full time limit applies.
+    xhr.onreadystatechange = () => { if (xhr.readyState === 2) clearTimeout(watch); };
     xhr.onload = () => {
-      if (cursor === 0 && isTunnelFailure(xhr.status, xhr.getResponseHeader("ngrok-error-code"))) {
+      clearTimeout(watch);
+      if (isTunnelFailure(xhr.status, xhr.getResponseHeader("ngrok-error-code"))) {
         return reject(new RetryableGatewayError(NO_HOST_ONLINE));
       }
       consume();
@@ -163,16 +186,18 @@ function streamOnce(
       if (xhr.status === 404) return fail("Hindi available ang chat endpoint. Pakisuri ang server URL.");
       if (xhr.status < 200 || xhr.status >= 300) return fail(streamFailure || "Hindi available ang Barangay-Bot ngayon. Subukan muli.");
       if (streamFailure) return fail(streamFailure);
+      if (!result && !shown) return failConnection(NO_ANSWER); // cut off before the answer
       if (!result) return fail("Walang valid na sagot mula sa Barangay-Bot server. Subukan muli.");
       try { resolve(parseBotMessage(text, result)); }
       catch (error) { reject(error); }
     };
     xhr.onerror = () => {
       const message = "Hindi makakonekta sa Barangay-Bot. Pakisuri ang internet at server.";
-      reject(cursor === 0 ? new RetryableGatewayError(message) : new Error(message));
+      failConnection(message);
     };
     xhr.ontimeout = () => fail("Matagal sumagot ang Barangay-Bot. Subukan muli.");
     xhr.onabort = () => fail("Hindi natapos ang request sa Barangay-Bot. Subukan muli.");
-    xhr.send(JSON.stringify({ query: text.trim(), session_id: sessionId }));
+    expectSignal(FIRST_SIGNAL_MS);
+    xhr.send(JSON.stringify({ query: text.trim(), session_id: sessionId, request_id: requestId }));
   });
 }

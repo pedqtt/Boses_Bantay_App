@@ -1,0 +1,20 @@
+[
+ {"q":"pano makakuha ng brgy id","any":[["50"],["3"]],"all":true},
+ {"q":"Pwede ba kumuha ng clearance kahit hindi resident?","any":[["100"]]},
+ {"q":"Anong oras bukas ang barangay hall?","any":[["8"],["5"]],"all":true},
+ {"q":"magkano ang event permit para sa pagsara ng kalsada","any":[["100"]]},
+ {"q":"What are the fees to rent the covered court?","any":[["2500"]]},
+ {"q":"hanggang anong edad ang curfew ng mga minors","any":[["18"]]},
+ {"q":"Is recording an incident in the blotter free?","any":[["free","libre"]]},
+ {"q":"Which law says minors cannot be jailed or fined for curfew?","any":[["9344"]]},
+ {"q":"kelan kinukuha ang special waste gaya ng lumang furniture","any":[["saturday","sabado"]]},
+ {"q":"Magkano ang bayad sa pagpaparehistro ng kasal sa barangay?","refuse":true},
+ {"q":"Who is the president of the Philippines?","refuse":true},
+ {"q":"Magkano ang barangay ID sa Milagrosa?","refuse":true},
+ {"q":"ano requirements ng certificate of residency sa san roque","any":[["valid id"],["address"]],"all":true},
+ {"q":"Pwede bang representative na lang ang mag-apply?","any":[["authorization"]]},
+ {"q":"What is the surcharge if a business operates after January 31 without clearance?","any":[["200"]]},
+ {"q":"libre ba ang certificate of indigency sa San Roque","any":[["libre","free"]]},
+ {"q":"Sino ang nag-attest ng Ordinance No. 2026-07?","any":[["maria","santos"]]},
+ {"q":"Magkano ang construction clearance sa San Roque?","any":[["200"]]}
+]

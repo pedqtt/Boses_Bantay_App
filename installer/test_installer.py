@@ -125,6 +125,10 @@ def make_repo(tmp, env_lines, extra_py=''):
     (backend / '.env').write_text('SECRET=1')
     (backend / '.venv').mkdir()
     (backend / '.venv/x.py').write_text('x')
+    bot = mobile / 'services/chatbot/bot-v2'
+    (bot / 'evals').mkdir(parents=True)
+    for name in ('app.py', 'start.py', 'requirements.txt', 'README.md', 'evals/eval.py', 'evals/sample.txt'):
+        (bot / name).write_text('# ok\n')
     whisper = Path(tmp, 'whisper-server')
     whisper.mkdir()
     for name in build.WHISPER_FILES:
@@ -150,6 +154,9 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(config, PUBLIC)
             self.assertIn('app/boses-bantay-mobile/services/chatbot/rag-bot/mobile_api.py', names)
             self.assertIn('app/boses-bantay-mobile/services/chatbot/rag-bot/menu_kb.json', names)
+            for name in ('app.py', 'start.py', 'requirements.txt'):
+                self.assertIn('app/boses-bantay-mobile/services/chatbot/bot-v2/' + name, names)
+            self.assertFalse(any('evals' in name for name in names))
             self.assertIn('app/whisper-server/app.py', names)
             for banned in ('test_node_agent', 'verify_model', 'eval.py', 'README.md', '.env', '.venv', 'RUNNING.md', 'recordings'):
                 self.assertFalse(any(banned in name for name in names), banned)
@@ -179,7 +186,7 @@ class BuildTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- models
-def make_ollama_models(folder, name='qwen3:4b', blobs=('aaa', 'bbb'), missing=()):
+def make_ollama_models(folder, name='gemma4:e4b', blobs=('aaa', 'bbb'), missing=()):
     repo, _, tag = name.partition(':')
     manifest = Path(folder) / 'manifests/registry.ollama.ai/library' / repo / tag
     manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -207,19 +214,19 @@ class ModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             make_ollama_models(Path(tmp, 'ok'))
             make_ollama_models(Path(tmp, 'partial'), missing=('bbb',))
-            self.assertTrue(setup.ollama_model_complete(Path(tmp, 'ok'), 'qwen3:4b'))
-            self.assertFalse(setup.ollama_model_complete(Path(tmp, 'partial'), 'qwen3:4b'))
-            self.assertFalse(setup.ollama_model_complete(Path(tmp, 'none'), 'qwen3:4b'))
-            make_ollama_models(Path(tmp, 'latest'), name='nomic-embed-text:latest')
-            self.assertTrue(setup.ollama_model_complete(Path(tmp, 'latest'), 'nomic-embed-text'))
+            self.assertTrue(setup.ollama_model_complete(Path(tmp, 'ok'), 'gemma4:e4b'))
+            self.assertFalse(setup.ollama_model_complete(Path(tmp, 'partial'), 'gemma4:e4b'))
+            self.assertFalse(setup.ollama_model_complete(Path(tmp, 'none'), 'gemma4:e4b'))
+            make_ollama_models(Path(tmp, 'latest'), name='bge-m3:latest')
+            self.assertTrue(setup.ollama_model_complete(Path(tmp, 'latest'), 'bge-m3'))
 
     def test_copy_brings_only_what_is_missing_and_lists_the_model_last(self):
         with tempfile.TemporaryDirectory() as tmp:
             source, destination = Path(tmp, 'src'), Path(tmp, 'dst')
             make_ollama_models(source, blobs=('aaa', 'bbb', 'ccc'))
             make_ollama_models(destination, name='other:1b', blobs=('ccc',))  # one shared blob already there
-            setup.copy_ollama_model(source, destination, 'qwen3:4b')
-            self.assertTrue(setup.ollama_model_complete(destination, 'qwen3:4b'))
+            setup.copy_ollama_model(source, destination, 'gemma4:e4b')
+            self.assertTrue(setup.ollama_model_complete(destination, 'gemma4:e4b'))
             self.assertTrue(setup.ollama_model_complete(destination, 'other:1b'))
 
     def test_source_dirs_exclude_the_installs_own_folder(self):
@@ -260,10 +267,10 @@ class ModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.assertFalse(any(setup.model_status(root, False).values()))
-            make_ollama_models(setup.model_dirs(root)['ollama'], 'qwen3:4b')
-            make_ollama_models(setup.model_dirs(root)['ollama'], 'nomic-embed-text:latest')
+            make_ollama_models(setup.model_dirs(root)['ollama'], 'gemma4:e4b')
+            make_ollama_models(setup.model_dirs(root)['ollama'], 'bge-m3:latest')
             status = setup.model_status(root, False)
-            self.assertTrue(status['qwen3:4b'] and status['nomic-embed-text'])
+            self.assertTrue(status['gemma4:e4b'] and status['bge-m3'])
             self.assertFalse(status['speech model "small"'])
             self.assertEqual(setup.main(['--check', '--root', tmp]), 1)  # speech model still missing
 

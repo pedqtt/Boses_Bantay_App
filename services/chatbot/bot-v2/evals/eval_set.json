@@ -1,0 +1,22 @@
+[
+ {"q":"Sino ang Punong Barangay?","any":[["cuizon"]]},
+ {"q":"Who is the Barangay Secretary?","any":[["silvestre"]]},
+ {"q":"Magkano ang business permit?","any":[["1000"]]},
+ {"q":"What documents do I need to renew a business permit?","any":[["permit from the prior year","prior year","previous year"]]},
+ {"q":"Magkano ang cedula?","any":[["50"]]},
+ {"q":"How much is a barangay certificate of indigency?","any":[["free","libre"]]},
+ {"q":"Magkano ang basic barangay certification?","any":[["80"]]},
+ {"q":"Is a First Time Job Seeker certificate free?","any":[["free","libre"]]},
+ {"q":"Magkano ang worker's permit?","any":[["100"]]},
+ {"q":"How much to file a complaint at the Lupon?","any":[["200"]]},
+ {"q":"Magkano ang renta ng basketball court para sa residents?","any":[["300"]]},
+ {"q":"How much is the basketball court for non-residents per hour?","any":[["350"]]},
+ {"q":"Magkano ang ilaw ng basketball court?","any":[["50"]]},
+ {"q":"What is the rate of the 3rd floor multipurpose hall?","any":[["3000"],["3 hours","three hours"]],"all":true},
+ {"q":"Magkano ang rental ng Park / Stage Area?","any":[["not stated","inquire","hindi nakasaad","hindi nabanggit","hindi tinukoy","barangay hall"]]},
+ {"q":"What ID or form do I need for a community tax certificate?","any":[["valid id"]]},
+ {"q":"Who signs the barangay clearance for a business?","any":[["treasurer"],["punong barangay"]],"all":true},
+ {"q":"Ilang minuto ang mga hakbang sa pagkuha ng cedula?","any":[["3"],["5"]],"all":true},
+ {"q":"Magkano ang bayad sa garbage collection?","refuse":true},
+ {"q":"Who is the mayor of Quezon City?","refuse":true}
+]

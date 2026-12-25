@@ -29,6 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MOBILE = HERE.parent
 RAG_BOT = Path('services/chatbot/rag-bot')
+BOT = Path('services/chatbot/bot-v2')
 WHISPER_FILES = ['app.py', 'chat.py', 'chat_search.py', 'extraction.py', 'llm.py', 'summarize.py', 'requirements.txt']
 SKIP_DIRS = {'__pycache__', '.venv', 'venv', '.private', 'docs', 'recordings', 'transcripts', 'node_modules'}
 SKIP_NAMES = re.compile(r'^(test_.*|verify_.*|eval.*|\.env.*|.*\.log|.*\.pyc|.*\.md|dev[_-]tools\..*)$', re.I)
@@ -95,6 +96,10 @@ def collect(mobile, whisper):
         raise BuildError(f'The chatbot backend was not found at {backend}.')
     for path in runtime_files(backend):
         files.append((path, f'app/boses-bantay-mobile/{RAG_BOT.as_posix()}/{path.name}'))
+    if not (mobile / BOT / 'start.py').is_file():
+        raise BuildError(f'The Barangay Bot was not found at {mobile / BOT}.')
+    for path in runtime_files(mobile / BOT, ('*.py', 'requirements.txt')):
+        files.append((path, f'app/boses-bantay-mobile/{BOT.as_posix()}/{path.name}'))
     for name in WHISPER_FILES:
         path = whisper / name
         if not path.is_file():

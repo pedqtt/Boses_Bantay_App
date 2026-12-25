@@ -1,86 +1,109 @@
 import json
 import threading
+import time
 import unittest
-from unittest import mock
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError
 from unittest.mock import MagicMock, patch
-from chat import ChatEvent, Passage
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from bot_client import BotUnavailable
 from mobile_api import MobileChat, APIError, BoundedServer, handler_for
 from sessions import MemorySessionStore
-from guide_schema import FRIENDLY_ERROR
+
+REPLY={'answer':'Ang bayad ay ₱50.','language':'tagalog','status':'answer','sources':[],'suggestions':[],'retryable':False}
+
 
 class MobileAPITests(unittest.TestCase):
     def setUp(self):
         self.store=MemorySessionStore()
-        self.db=MagicMock(); self.models=MagicMock()
-        self.engine=MobileChat(self.store,b'x'*32,self.db,self.models)
+        self.bot=MagicMock(); self.bot.starters.return_value=['How much is a cedula?']; self.bot.ask.return_value=dict(REPLY)
+        self.engine=MobileChat(self.store,b'x'*32,self.bot)
 
-    @mock.patch.dict('os.environ', {'BB_SMART_SUGGESTIONS': '0'})
-    def test_opening_and_categories_do_not_call_models(self):
+    def test_opening_greets_with_starters_and_does_not_ask_the_bot(self):
         session=self.engine.new_session()
         self.assertIn('Kumusta',session['answer'])
-        self.assertIn('6.',session['answer'])
-        reply=self.engine.reply({'session_id':session['session_id'],'query':'1'})
-        self.assertEqual(reply['current_step'],'topics')
-        self.assertIn('Barangay clearance',reply['suggestions'])
-        self.db.assert_not_called(); self.models.assert_not_called()
+        self.assertEqual(session['starters'],['How much is a cedula?'])
+        self.bot.ask.assert_not_called()
 
-    def test_topic_followup_keeps_memory_and_serializes_sources(self):
+    def test_opening_works_without_starters(self):
+        self.bot.starters.return_value=[]
+        self.assertNotIn('starters',self.engine.new_session())
+
+    def test_answer_comes_from_the_bot_with_the_session(self):
         token=self.engine.new_session()['session_id']
-        def answer(query,*args,**kwargs):
-            return iter([ChatEvent('text','Fictional PHP 35 [1].'),ChatEvent('done',sources=(Passage(1,'Fictional source','guide.pdf',2,.9),))])
-        with patch('menu_chat.stream_answer',side_effect=answer) as lookup:
-            self.engine.reply({'session_id':token,'query':'Barangay clearance'})
-            result=self.engine.reply({'session_id':token,'query':'magkano?'})
-        self.assertIn('clearance',lookup.call_args.args[0].lower())
-        self.assertEqual(result['sources'][0]['documentTitle'],'guide.pdf')
-        self.assertEqual(result['sources'][0]['section'],'pahina 2')
-        self.assertFalse(result['retryable'])
+        reply=self.engine.reply({'session_id':token,'query':' magkano ang cedula? '})
+        self.assertEqual((reply['answer'],reply['session_id']),(REPLY['answer'],token))
+        self.assertEqual(self.bot.ask.call_args.args,(token,'magkano ang cedula?',''))
+        self.assertEqual(self.store.load(token).language,'tagalog')
 
-    def test_generated_related_questions_are_returned_as_tappable_suggestions(self):
-        token=self.engine.new_session()['session_id']
-        source=Passage(1,'Quiet hours are documented.','noise.txt',None,.9)
-        def answer(query,*args,**kwargs):
-            return iter([ChatEvent('text','Quiet hours are documented. [1]\n\nRelated topics:\n- How are noise reports handled? [1]'),
-                         ChatEvent('done',sources=(source,),suggestions=('How are noise reports handled?',))])
-        with patch('menu_chat.stream_answer',side_effect=answer):
-            result=self.engine.reply({'session_id':token,'query':'What are quiet hours?'})
-        self.assertEqual(result['suggestions'],['How are noise reports handled?'])
-        self.assertNotIn('Related topics:',result['answer'])
-
-    def test_new_sessions_are_separate_and_tampering_fails(self):
-        first=self.engine.new_session()['session_id']; second=self.engine.new_session()['session_id']
-        self.engine.reply({'session_id':first,'query':'1'})
-        self.assertIsNone(self.store.load(second).selected_category)
+    def test_tampered_session_fails(self):
+        first=self.engine.new_session()['session_id']
         invalid=first[:-1]+('a' if first[-1]!='a' else 'b')
         with self.assertRaises(APIError): self.engine.reply({'session_id':invalid,'query':'hello'})
+        self.bot.ask.assert_not_called()
 
-    def test_menu_and_back_return_navigation_choices(self):
+    def test_failure_is_retryable_and_private(self):
         token=self.engine.new_session()['session_id']
-        self.engine.reply({'session_id':token,'query':'1'})
-        result=self.engine.reply({'session_id':token,'query':'Back'})
-        self.assertEqual(len(result['suggestions']),6)
-        self.engine.reply({'session_id':token,'query':'2'})
-        result=self.engine.reply({'session_id':token,'query':'Menu'})
-        self.assertEqual(result['current_step'],'categories')
+        self.bot.ask.side_effect=BotUnavailable('private payload')
+        with self.assertRaises(APIError) as caught: self.engine.reply({'session_id':token,'query':'magkano?'})
+        self.assertEqual(caught.exception.status,503); self.assertNotIn('private payload',str(caught.exception))
 
-    def test_failure_remains_retryable_not_missing_information(self):
-        token=self.engine.new_session()['session_id']
-        with patch('menu_chat.stream_answer',side_effect=RuntimeError('private payload')):
-            result=self.engine.reply({'session_id':token,'query':'magkano ang barangay clearance?'})
-        self.assertTrue(result['retryable']); self.assertEqual(result['status'],'service_failure')
-        self.assertNotIn('private payload',result['answer'])
+    def ask(self,token,query,request_id=None,**options):
+        return self.engine.reply({'session_id':token,'query':query,**({'request_id':request_id} if request_id else {})},**options)
 
-    def test_busy_is_bounded_and_blank_query_rejected(self):
+    def test_blank_query_rejected(self):
+        with self.assertRaises(APIError): self.ask(self.engine.new_session()['session_id'],' ')
+
+    def test_many_residents_are_answered_one_at_a_time_in_order(self):
+        order,active,most=[],[0],[0]
+        def slow(key,question,token):
+            active[0]+=1; most[0]=max(most[0],active[0]); time.sleep(.03); order.append(question); active[0]-=1
+            return {**REPLY,'answer':question}
+        self.bot.ask.side_effect=slow
+        tokens=[self.engine.new_session()['session_id'] for _ in range(8)]; answers={}
+        threads=[threading.Thread(target=lambda n=n:answers.update({n:self.ask(tokens[n],f'q{n}')['answer']})) for n in range(8)]
+        for thread in threads: thread.start(); time.sleep(.004)
+        for thread in threads: thread.join(5)
+        self.assertEqual(answers,{n:f'q{n}' for n in range(8)})
+        self.assertEqual(most[0],1); self.assertEqual(order,[f'q{n}' for n in range(8)])
+
+    def test_asking_again_with_the_same_id_does_not_answer_twice(self):
+        token=self.engine.new_session()['session_id']; release=threading.Event()
+        self.bot.ask.side_effect=lambda *a:(release.wait(5),dict(REPLY))[1]
+        def hung_up(): raise ConnectionResetError
+        with patch('mobile_api.HEARTBEAT',.02):
+            with self.assertRaises(ConnectionResetError): self.ask(token,'cedula?','request-0001',still_here=hung_up)
+            release.set()
+            self.assertEqual(self.ask(token,'cedula?','request-0001')['answer'],REPLY['answer'])
+        self.assertEqual(self.bot.ask.call_count,1)
+        self.ask(token,'cedula?','request-0002')
+        self.assertEqual(self.bot.ask.call_count,2)
+
+    def test_a_failed_question_can_be_asked_again_with_the_same_id(self):
         token=self.engine.new_session()['session_id']
-        self.engine.lock.acquire()
+        self.bot.ask.side_effect=[BotUnavailable('off'),dict(REPLY)]
+        with self.assertRaises(APIError): self.ask(token,'cedula?','request-0003')
+        self.assertEqual(self.ask(token,'cedula?','request-0003')['answer'],REPLY['answer'])
+
+    def test_a_full_line_and_abandoned_questions(self):
+        token=self.engine.new_session()['session_id']
+        with patch('mobile_api.MAX_WAITING',0):
+            with self.assertRaises(APIError) as caught: self.ask(token,'hello')
+        self.assertEqual(caught.exception.status,503)
+        with patch('mobile_api.GONE_AFTER',-1):
+            with self.assertRaises(APIError): self.ask(token,'hello')
+        self.bot.ask.assert_not_called()
+
+    def test_a_waiting_phone_gets_signals_then_the_answer(self):
+        self.bot.ask.side_effect=lambda *a:(time.sleep(.2),dict(REPLY))[1]
+        server=BoundedServer(('127.0.0.1',0),handler_for(self.engine,'test-key'))
+        threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
-            with self.assertRaises(APIError) as caught:
-                self.engine.reply({'session_id':token,'query':'hello'})
-            self.assertEqual(caught.exception.status,503)
-        finally: self.engine.lock.release()
-        with self.assertRaises(APIError): self.engine.reply({'session_id':token,'query':' '})
+            data=json.dumps({'session_id':self.engine.new_session()['session_id'],'query':'cedula?','request_id':'request-0004'}).encode()
+            with patch('mobile_api.HEARTBEAT',.05):
+                text=urlopen(Request(f'http://127.0.0.1:{server.server_port}/api/chat/stream',data=data,headers={'Content-Type':'application/json','X-API-Key':'test-key'}),timeout=5).read().decode()
+        finally: server.shutdown(); server.server_close()
+        self.assertTrue(text.startswith(': waiting\n\n')); self.assertGreaterEqual(text.count(': waiting'),3)
+        self.assertEqual(json.loads(text.rsplit('data: ',1)[1])['result']['answer'],REPLY['answer'])
 
     def test_http_auth_contract_and_invalid_payloads(self):
         server=BoundedServer(('127.0.0.1',0),handler_for(self.engine,'test-key'))
@@ -91,8 +114,8 @@ class MobileAPITests(unittest.TestCase):
             with urlopen(req,timeout=5) as response: return json.load(response)
         try:
             session=send('/api/session',{})
-            reply=send('/api/chat',{'session_id':session['session_id'],'query':'1'})
-            self.assertEqual(reply['current_step'],'topics')
+            reply=send('/api/chat',{'session_id':session['session_id'],'query':'cedula?'})
+            self.assertEqual(reply['answer'],REPLY['answer'])
             for path,body,key,extra,code in [('/api/session',{},'bad',None,401),
                     ('/api/chat',[], 'test-key',None,400),('/api/session',{},'test-key',{'Origin':'https://other.test'},403)]:
                 with self.assertRaises(HTTPError) as caught: send(path,body,key,extra)

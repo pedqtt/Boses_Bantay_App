@@ -1,19 +1,19 @@
-"""Local/mobile HTTP adapter for the SAME session/RAG engine as app.py.
+"""Chat and voice gateway for the mobile app. The Barangay Bot service (bot-v2) writes the answers.
 
 Two modes, chosen with BB_GATEWAY_MODE in the shared .env:
 
 * legacy (default): the app sends the shared mobile API key; chat sessions live
   in this computer's SQLite file and are bound with a local signing key.
-  Retrieval uses the service-role key.
 * stateless: the app sends the resident's Supabase login token. Sessions live
   in Supabase (bb_chat_sessions), owned by that resident, so ANY approved host
-  computer can continue the conversation. Retrieval runs as the resident.
+  computer can continue the conversation. The bot reads as the resident.
   No service-role key, mobile API key or local signing key is needed.
 
 Switch a host to stateless only after the Phase 1 migrations are applied and
 the app build that sends login tokens is installed.
 """
 import argparse
+import collections
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,14 +31,39 @@ from urllib.parse import urlencode
 
 import config
 from chat_runtime import runtime_logger
-from guide_schema import FRIENDLY_ERROR
-from citations import UNVERIFIED
-import kb_retrieval
-from menu_flow import load_kb, localized, opening
-from session_chat import stream_session_message
+from bot_client import BotClient, BotUnavailable, redact_personal_text
+from menu_flow import load_kb
 from sessions import SQLiteSessionStore, SupabaseSessionStore, SessionAccessDenied
 from resident_auth import AuthUnavailable, ResidentAuth, STAFF_ROLES, bearer_token
 from voice_gateway import VoiceGateway, VoiceFailure
+
+BOT_OFF = 'Hindi available ang Barangay-Bot ngayon. Pakisubukan muli mamaya.'
+BOT_SLOW = 'Matagal sumagot ang Barangay-Bot. Pakisubukan muli.'
+BOT_BUSY = 'Maraming nagtatanong ngayon. Pakisubukan muli sandali.'
+HEARTBEAT = 5         # seconds between "still working" signals to a waiting phone
+MAX_WAITING = 20      # questions in line on this computer; more are asked to try again
+GONE_AFTER = 45       # a question nobody has waited for this long is dropped from the line
+KEEP_ANSWER = 180     # an answer stays this long, for a phone that lost the connection and asks again
+
+
+class Question:
+    """One question in line. A phone that reconnects with the same request id waits for this one again."""
+    def __init__(self):
+        self.done, self.seen, self.finished = threading.Event(), time.monotonic(), None
+        self.body = self.error = None
+
+    def wait(self, still_here=None):
+        while not self.done.wait(HEARTBEAT):
+            if still_here:
+                still_here()  # raises when the phone has hung up
+            self.seen = time.monotonic()
+        if self.error:
+            raise self.error
+        return self.body
+
+    def finish(self, body=None, error=None):
+        self.body, self.error, self.finished = body, error, time.monotonic()
+        self.done.set()
 
 
 class APIError(Exception):
@@ -54,28 +79,25 @@ class Resident:
 
 
 class MobileChat:
-    def __init__(self, store, signing_key, database_factory, models_factory,
-                 resident_store_factory=None, resident_database_factory=None):
-        self.store, self.signing_key = store, signing_key
-        self.database_factory, self.models_factory = database_factory, models_factory
-        # Stateless mode: per-request store/database that run as the resident.
-        self.resident_store_factory = resident_store_factory
-        self.resident_database_factory = resident_database_factory
+    def __init__(self, store, signing_key, bot, resident_store_factory=None):
+        self.store, self.signing_key, self.bot = store, signing_key, bot
+        self.resident_store_factory = resident_store_factory  # stateless mode: a store that runs as the resident
         self.lock = threading.Lock()
+        self.line = collections.deque()   # questions waiting for their turn
+        self.questions = {}               # (resident, session, request id) -> Question
+        self.working = False
 
-    def _context(self, resident):
+    def _store(self, resident):
         if resident is None:
             if self.store is None:
                 raise APIError(401, 'Mag-sign in muli para magamit ang Barangay-Bot.')
-            return self.store, self.database_factory
+            return self.store
         if self.resident_store_factory is None:
             raise APIError(503, 'This gateway is not set up for signed-in chats yet.')
-        token = resident.token
-        database_factory = (lambda: self.resident_database_factory(token)) if self.resident_database_factory else self.database_factory
-        return self.resident_store_factory(token), database_factory
+        return self.resident_store_factory(resident.token)
 
     def new_session(self, resident=None):
-        store, database_factory = self._context(resident)
+        store = self._store(resident)
         nonce = secrets.token_hex(16)
         if resident is None:
             token = nonce + '.' + hmac.new(self.signing_key, nonce.encode(), hashlib.sha256).hexdigest()
@@ -84,15 +106,12 @@ class MobileChat:
             # Supabase (bb_chat_sessions.owner_id = the signed-in resident).
             token = nonce + '.' + secrets.token_hex(32)
         state = store.load(token)
-        greeting = opening(state)
+        state.opened = True
         store.save(state)
-        reply = {'session_id': token, 'answer': greeting, 'status': 'menu'}
-        try:
-            starters = kb_retrieval.starters(state.language or 'english', database_factory()) if kb_retrieval.suggestions_enabled() else []
-            if starters:
-                reply['starters'] = starters  # real questions from published documents; the app may show them in place of the fixed list
-        except Exception:
-            pass
+        reply = {'session_id': token, 'answer': load_kb()['greeting'], 'status': 'menu'}
+        starters = self.bot.starters(resident.token if resident else '')
+        if starters:
+            reply['starters'] = starters
         return reply
 
     def validate_session(self, token, resident=None):
@@ -106,47 +125,67 @@ class MobileChat:
             raise APIError(401, 'Invalid chat session. Start a new chat.')
         return token
 
-    def reply(self, payload, on_stream_event=None, resident=None):
+    def reply(self, payload, resident=None, still_here=None):
         if not isinstance(payload, dict):
             raise APIError(400, 'Expected a JSON object.')
         token = self.validate_session(payload.get('session_id'), resident)
-        store, database_factory = self._context(resident)
+        store = self._store(resident)
         query = payload.get('query')
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 4000:
             raise APIError(400, 'Enter a question between 1 and 4,000 characters.')
-        if not self.lock.acquire(blocking=False):
-            raise APIError(503, 'May kasalukuyang request po. Pakisubukan muli sandali.')
+        request_id = payload.get('request_id')
+        if not isinstance(request_id, str) or not re.fullmatch(r'[A-Za-z0-9-]{8,64}', request_id):
+            request_id = secrets.token_hex(16)  # an older app: every request is a new question
+        key = (resident.user_id if resident else '', token, request_id)
+        with self.lock:
+            now = time.monotonic()
+            for old in [k for k, q in self.questions.items() if q.finished is not None and now - q.finished > KEEP_ANSWER]:
+                del self.questions[old]
+            question = self.questions.get(key)
+            if question is not None and question.error is not None:
+                question = None  # it failed before, so asking again is a real new try
+            if question is not None:
+                question.seen = now
+            else:
+                if len(self.line) >= MAX_WAITING:
+                    raise APIError(503, BOT_BUSY)
+                question = self.questions[key] = Question()
+                self.line.append((question, token, query.strip(), store, resident))
+                if not self.working:
+                    self.working = True
+                    threading.Thread(target=self._work, daemon=True).start()
+        return question.wait(still_here)
+
+    def _work(self):
+        """The graphics card answers one question at a time, first come, first served."""
+        while True:
+            with self.lock:
+                if not self.line:
+                    self.working = False
+                    return
+                question, token, query, store, resident = self.line.popleft()
+            try:
+                if time.monotonic() - question.seen > GONE_AFTER:
+                    raise APIError(503, BOT_SLOW)
+                question.finish(self._answer(token, query, store, resident))
+            except Exception as error:
+                question.finish(error=error)
+
+    def _answer(self, token, query, store, resident):
+        state = store.load(token)  # refuses a session that belongs to someone else
         try:
-            events = list(stream_session_message(query, token, store,
-                database_factory=database_factory, models_factory=self.models_factory, on_stream_event=on_stream_event))
-            answer = ''.join(e.text for e in events if e.kind == 'text')
-            completed = next((e for e in reversed(events) if e.kind == 'done'), None)
-            sources = completed.sources if completed else ()
-            state = store.load(token)
-            # The existing engine deliberately returns friendly text at its
-            # response boundary. Recognize only its exact error-prefix constants.
-            failed = any(answer.startswith(message) for message in [*FRIENDLY_ERROR.values(), *UNVERIFIED.values()])
-            kb = load_kb()
-            suggestions = list(completed.suggestions) if completed and not failed else []
-            if not failed and not suggestions:
-                if state.current_step == 'categories':
-                    suggestions = [localized(c['name'], state.language) for c in kb['categories']]
-                elif state.current_step == 'topics':
-                    category = next((c for c in kb['categories'] if c['id'] == state.selected_category), None)
-                    suggestions = [localized(t['name'], state.language) for t in category['topics']] if category else []
-                elif state.current_step == 'detail':
-                    suggestions = [localized(d['name'], state.language) for d in kb['details']]
-            # Native Text is plain text, so don't show Markdown escape slashes.
-            answer = re.sub(r'\\([\\`*_{}\[\]<>#|])', r'\1', answer)
-            return {'answer': answer, 'session_id': token,
-                'status': 'service_failure' if failed else ('menu' if state.current_step != 'answer' else 'answer'),
-                'retryable': failed, 'language': state.language, 'current_step': state.current_step,
-                'suggestions': suggestions,
-                'sources': [{'id': p.number, 'documentTitle': p.source,
-                             'section': ('pahina ' if state.language == 'tagalog' else 'page ') + str(p.page) if p.page else '',
-                             'excerpt': p.content} for p in sources]}
-        finally:
-            self.lock.release()
+            reply = self.bot.ask(token, redact_personal_text(query), resident.token if resident else '')
+        except BotUnavailable as error:
+            runtime_logger().warning('bot_unavailable reason=%s', error)
+            raise APIError(503, BOT_OFF)
+        except TimeoutError:
+            raise APIError(503, BOT_SLOW)
+        state.language = reply['language']
+        try:
+            store.save(state)  # keeps the chat session from expiring; no question or answer is stored
+        except Exception:
+            runtime_logger().exception('session_save_failed')
+        return {**reply, 'session_id': token}
 
 
 def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_auth=None, mode='legacy'):
@@ -160,11 +199,23 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
             self.connection.settimeout(15)
             self.request_started=time.perf_counter()
             self.request_id=secrets.token_hex(4)
+            self.body_read=False
 
         def log_message(self, *args):
             pass  # Do not persist questions, IP addresses, keys, or tokens.
 
+        def skip_body(self):
+            """Take in a small unread request first. Otherwise Windows cuts the connection and the phone never sees the reason."""
+            if self.command != 'POST' or self.body_read: return
+            self.body_read = True
+            try:
+                length = int(self.headers.get('Content-Length','0'))
+                if 0 < length <= 32768: self.rfile.read(length)
+            except (ValueError, OSError):
+                pass
+
         def respond(self, status, body):
+            self.skip_body()
             route=self.path if self.path in {'/health','/status','/api/session','/api/chat','/api/chat/stream','/transcribe','/extract','/summarize'} else '[unknown]'
             runtime_logger().info('http request_id=%s method=%s route=%s status=%d duration_ms=%.1f',
                 self.request_id,self.command,route,status,(time.perf_counter()-self.request_started)*1000)
@@ -195,6 +246,10 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
         def send_stream_event(self, event):
             data = json.dumps(event, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
             self.wfile.write(b'data: ' + data + b'\n\n')
+            self.wfile.flush()
+
+        def send_heartbeat(self):
+            self.wfile.write(b': waiting\n\n')
             self.wfile.flush()
 
         def do_GET(self):
@@ -320,6 +375,7 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
                         raise APIError(503, 'Hindi pa naka-configure ang speech service. Buksan muli ang Start Boses Bantay.')
                     if self.path != '/transcribe' and self.headers.get_content_type() != 'application/json':
                         raise APIError(415, 'Use application/json.')
+                    self.body_read = True
                     result = voice_gateway.forward(self.path, self.rfile, length, self.headers.get('Content-Type',''))
                     self.respond(200, result)
                     return
@@ -327,13 +383,15 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
                     raise APIError(413, 'Request is empty or too large.')
                 if self.headers.get_content_type() != 'application/json':
                     raise APIError(415, 'Use application/json.')
+                self.body_read = True
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise APIError(400, 'Expected a JSON object.')
                 if stream_route:
                     self.start_event_stream()
                     stream_started = True
-                    body = engine.reply(payload, on_stream_event=lambda kind, data: self.send_stream_event({'type': kind, **data}), resident=resident)
+                    self.send_heartbeat()  # tells the app at once that a computer has its question
+                    body = engine.reply(payload, resident=resident, still_here=self.send_heartbeat)
                     self.send_stream_event({'type': 'done', 'result': body})
                     runtime_logger().info('http request_id=%s method=POST route=/api/chat/stream status=200 duration_ms=%.1f', self.request_id, (time.perf_counter()-self.request_started)*1000)
                     return
@@ -351,11 +409,11 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
                 body={'answer':'Invalid request. Please retry.','status':'service_failure'}
                 if stream_started: self.send_stream_event({'type':'error','result':body})
                 else: self.respond(400, body)
-            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            except (ConnectionError, TimeoutError):  # the phone hung up
                 pass
             except Exception:
                 runtime_logger().exception('mobile_api_failed')
-                body={'answer':FRIENDLY_ERROR['taglish'],'retryable':True,'status':'service_failure'}
+                body={'answer':BOT_OFF,'retryable':True,'status':'service_failure'}
                 if stream_started: self.send_stream_event({'type':'error','result':body})
                 else: self.respond(503, body)
     return Handler
@@ -365,7 +423,7 @@ class BoundedServer(ThreadingHTTPServer):
     daemon_threads = True
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.slots = threading.BoundedSemaphore(16)
+        self.slots = threading.BoundedSemaphore(48)
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
             self.shutdown_request(request)
@@ -391,21 +449,14 @@ def main():
     if mode not in {'legacy', 'stateless'}:
         raise SystemExit('BB_GATEWAY_MODE must be legacy or stateless.')
     key = os.environ.get('RAG_API_KEY','').strip()
-    from ollama import Client
-    from supabase import create_client
-    models = lambda: Client(host=config.OLLAMA_HOST,timeout=180)
     stopped = threading.Event()
+    bot = BotClient()
     resident_auth = None
     if mode == 'stateless':
         config.validate_supabase_public()
         resident_auth = ResidentAuth(config.SUPABASE_URL, config.SUPABASE_ANON_KEY)
-        def resident_database(token):
-            client = create_client(config.SUPABASE_URL, config.SUPABASE_ANON_KEY)
-            client.postgrest.auth(token)
-            return client
-        engine = MobileChat(None, b'', None, models,
-            resident_store_factory=lambda token: SupabaseSessionStore(config.SUPABASE_URL, config.SUPABASE_ANON_KEY, token),
-            resident_database_factory=resident_database)
+        engine = MobileChat(None, b'', bot,
+            resident_store_factory=lambda token: SupabaseSessionStore(config.SUPABASE_URL, config.SUPABASE_ANON_KEY, token))
     else:
         if len(key) < 24:
             raise SystemExit('Set a random RAG_API_KEY of at least 24 characters in the backend .env.')
@@ -420,11 +471,8 @@ def main():
         secret = secret_file.read_bytes()
         if len(secret) != 32:
             raise SystemExit('Invalid mobile session signing key. Restore it before starting.')
-        def database():
-            config.validate_supabase()
-            return create_client(config.SUPABASE_URL,config.SUPABASE_SERVICE_ROLE_KEY)
         store = SQLiteSessionStore(private / 'mobile-sessions.sqlite3')
-        engine = MobileChat(store,secret,database,models)
+        engine = MobileChat(store,secret,bot)
         def cleanup():
             while not stopped.wait(60):
                 store.purge_expired()
@@ -433,16 +481,7 @@ def main():
     voice = VoiceGateway(os.environ.get('VOICE_UPSTREAM_URL','http://127.0.0.1:8000'), voice_key) if voice_key else None
     origins=(os.environ.get('WEB_ADMIN_ORIGINS') or 'https://boses-bantay-web-admin.vercel.app,http://localhost:5173,http://localhost:5175').split(',')
     server = BoundedServer((args.host,args.port),handler_for(engine,key,voice,origins,resident_auth=resident_auth,mode=mode))
-    def warm_models():
-        # Load the chat and embedding models now so the first resident message is not a cold start.
-        try:
-            client = models()
-            client.chat(model=config.CHAT_MODEL, messages=[{'role': 'user', 'content': 'hi'}], think=False,
-                        options={'num_ctx': config.CHAT_NUM_CTX, 'num_predict': 1}, keep_alive=config.CHAT_KEEP_ALIVE)
-            client.embed(model=config.QUERY_EMBED_MODEL, input='search_query: warmup', keep_alive=config.EMBED_KEEP_ALIVE)
-        except Exception:
-            pass
-    threading.Thread(target=warm_models, daemon=True).start()
+    threading.Thread(target=bot.warm, daemon=True).start()  # so the first question is not a cold start
     print(f'Mobile chatbot listening on {args.host}:{args.port} ({mode} mode)',flush=True)
     try:
         server.serve_forever()

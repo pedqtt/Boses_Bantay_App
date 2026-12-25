@@ -99,5 +99,28 @@ class UpdateTests(unittest.TestCase):
         self.assertIn('internet', str(ctx.exception))
 
 
+class OldChatbotTests(unittest.TestCase):
+    def test_old_files_go_to_a_backup_and_everything_else_stays(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp, 'boses-bantay-mobile/services/chatbot/rag-bot')
+            for name in ('chat.py', 'chat_runtime.py', 'mobile_api.py', 'ingestion/parse.py', '.private/key.bin', 'menu_kb.json'):
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_text(name)
+            self.assertEqual(app_update.remove_old_chatbot(tmp), 0)  # the new bot is not here yet
+            (folder.parent / 'bot-v2').mkdir()
+            (folder.parent / 'bot-v2/start.py').write_text('')
+            self.assertEqual(app_update.remove_old_chatbot(tmp), 2)
+            left = {path.relative_to(folder).as_posix() for path in folder.rglob('*') if path.is_file()}
+            self.assertEqual(left, {'chat_runtime.py', 'mobile_api.py', '.private/key.bin', 'menu_kb.json'})
+            with zipfile.ZipFile(Path(tmp, '.private/update-backups/old-chatbot.zip')) as saved:
+                self.assertEqual(len(saved.namelist()), 2)
+
+    def test_first_start_is_reported_once_per_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, '.private').mkdir()
+            Path(tmp, app_update.MARKER).write_text('{"package_version": "2"}')
+            self.assertEqual([app_update.first_start_after_update(tmp) for _ in range(2)], [True, False])
+
+
 if __name__ == '__main__':
     unittest.main()

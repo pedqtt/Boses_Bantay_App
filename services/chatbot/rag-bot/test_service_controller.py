@@ -61,16 +61,35 @@ class ServiceControlTests(unittest.TestCase):
             self.assertIn('already running',self.controller.start('api'))
         spawn.assert_not_called()
 
-    def test_document_service_is_matched_with_its_child_and_not_other_servers(self):
-        self.assertIn('docs',self.services)  # the Web Admin folder sits next to this app on this computer
-        root=process(200,0,f'"{BACKEND}/.venv/Scripts/python.exe" C:/x/BosesBantay-Web-Admin/services/document-admin/server.py --rag-root {BACKEND}')
-        child=process(201,200,'C:/Python312/python.exe server.py --rag-root '+str(BACKEND))
-        other=process(202,0,'C:/other/python.exe C:/y/other-tool/server.py --rag-root C:/y')
-        selected=self.controller.targets(self.services['docs'],{'processes':[root,child,other]})
-        self.assertEqual({p['pid'] for p in selected},{200,201})
+    def test_the_bot_is_matched_with_its_child_and_not_other_apps(self):
+        root=process(300,0,'"C:/x/rag-bot/.venv/Scripts/python.exe" C:/x/bot-v2/start.py')
+        child=process(301,300,'C:/x/bot-v2/.venv/Scripts/python.exe C:/x/bot-v2/app.py')
+        older=process(304,0,'"C:/x/langchain-rag/.venv/Scripts/python.exe" C:/x/langchain-rag/app.py')
+        other=process(302,0,'C:/x/whisper-server/venv/Scripts/python.exe -m uvicorn app:app --port 8000')
+        evaluation=process(303,0,'C:/x/bot-v2/.venv/Scripts/python.exe C:/x/bot-v2/evals/eval.py')
+        selected=self.controller.targets(self.services['botv2'],{'processes':[root,child,older,other,evaluation]})
+        self.assertEqual({p['pid'] for p in selected},{300,301,304})
 
-    def test_document_service_is_hidden_when_the_web_admin_folder_is_missing(self):
-        with patch('service_controller.find_web_admin',return_value=None):
-            self.assertNotIn('docs',{s.id for s in self.controller.services()})
+    def test_there_is_only_one_chatbot_and_no_document_service(self):
+        self.assertEqual(set(self.services),{'expo','api','whisper','ngrok','ollama','botv2'})
+
+    def test_the_bot_uses_the_selected_model_and_never_gets_the_admin_key(self):
+        self.settings.update(OLLAMA_HOST='http://127.0.0.1:11435',CHAT_MODEL='older-setting')
+        with patch.dict('os.environ',{'CHAT_MODEL':'live-model','BB_SUPABASE_SERVICE_ROLE_KEY':'private-test'}),patch.object(self.controller,'record_event'),patch.object(self.controller,'snapshot',return_value={'processes':[],'ports':[]}),patch('service_controller.subprocess.Popen') as spawn:
+            self.assertIn('starting',self.controller.start('botv2'))
+        env=spawn.call_args.kwargs['env']
+        self.assertEqual(env['CHAT_MODEL'],'gemma4:e4b')
+        self.assertNotIn('BB_SUPABASE_SERVICE_ROLE_KEY',env)
+        self.assertEqual(env['OLLAMA_HOST_URL'],'http://127.0.0.1:11435')
+
+    def test_the_bot_comes_on_with_the_chatbot_api_and_never_blocks_it(self):
+        with patch.object(self.controller,'record_event'),patch.object(self.controller,'snapshot',return_value={'processes':[],'ports':[]}),patch('service_controller.subprocess.Popen') as spawn:
+            self.assertIn('starting',self.controller.start('api'))
+            self.assertEqual([call.args[0][1].replace('\\','/').split('/')[-1] for call in spawn.call_args_list],['mobile_api.py','start.py'])
+        blocked={'processes':[],'ports':[{'port':8765,'pid':99}]}
+        with patch.object(self.controller,'record_event'),patch.object(self.controller,'snapshot',return_value=blocked),patch('service_controller.subprocess.Popen') as spawn:
+            self.assertIn('starting',self.controller.start('api'))
+            self.assertEqual(spawn.call_count,1)
+
 
 if __name__=='__main__':unittest.main()

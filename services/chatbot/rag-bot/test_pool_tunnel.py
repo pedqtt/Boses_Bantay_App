@@ -5,8 +5,8 @@ from pool_tunnel import PoolError, PoolSupervisor, can_serve, gateway_url, poole
 
 BOOT = {'status': 'active', 'gateway': {'gateway_url': 'https://example-pool.ngrok-free.dev/'},
         'ngrok_authtoken': 'tok_' + 'x' * 40}
-GOOD = {'gateway': 'online', 'ollama': 'online', 'whisper': 'offline'}
-BAD = {'gateway': 'offline', 'ollama': 'online', 'whisper': 'online'}
+GOOD = {'gateway': 'online', 'bot': 'online', 'ollama': 'online', 'whisper': 'offline'}
+BAD = {'gateway': 'offline', 'bot': 'online', 'ollama': 'online', 'whisper': 'online'}
 
 
 class PooledCommandTests(unittest.TestCase):
@@ -32,10 +32,11 @@ class PooledCommandTests(unittest.TestCase):
         with self.assertRaises(PoolError):
             gateway_url({})
 
-    def test_can_serve_needs_gateway_and_ollama_only(self):
+    def test_can_serve_needs_gateway_bot_and_ollama_only(self):
         self.assertTrue(can_serve(GOOD))
         self.assertFalse(can_serve(BAD))
-        self.assertFalse(can_serve({'gateway': 'online', 'ollama': 'offline'}))
+        self.assertFalse(can_serve({**GOOD, 'ollama': 'offline'}))
+        self.assertFalse(can_serve({**GOOD, 'bot': 'offline'}))
         self.assertFalse(can_serve(None))
 
     def test_gateway_healthy_handles_errors(self):

@@ -1,6 +1,6 @@
 # Boses Bantay: project context for Claude Code
 
-Last updated 2026-12-13. Never print, copy or ask for secret values; refer only to secret NAMES and
+Last updated 2026-12-25. Never print, copy or ask for secret values; refer only to secret NAMES and
 where they are stored. No destructive Git, no Supabase migrations, no commit/push unless the user asks.
 Never use computer use / screen control unless the user explicitly asks.
 
@@ -15,11 +15,15 @@ Never use computer use / screen control unless the user explicitly asks.
 ## Goal and design (done through Phase 4)
 Make the Services App easy to host on several computers: one shared public address, redundancy (if one
 computer is down another serves), free tools only, only staff-approved computers may host.
-- Chatbot is Ollama + Supabase RAG (Cloudflare variables/docs are legacy).
+- There is one chatbot, the Barangay Bot in `services/chatbot/bot-v2/` (LangChain, port 8765, `gemma4:e4b` + `bge-m3`, 4096 context). Its documents are in
+  Supabase `rag_v2_chunks`; only approved ones are used. `rag-bot/` holds the Services App and the Chatbot API (`mobile_api.py`, port 8503), which forwards
+  questions through `bot_client.py`. The first chatbot (qwen3 + nomic, `kb_*` tables) was removed from the code on 2026-12-25; its Supabase data was kept.
+- `bot-v2/start.py` makes the bot's own `.venv` on the first start. The chat model setting is `BB_BOT_MODEL` (`BB_CHAT_MODEL` belonged to the first chatbot).
+- Only the administrator's computer has the service-role key. Other hosts read the documents as the signed-in resident, which needs a read policy on `rag_v2_chunks`.
 - Shared address: Ngrok free dev domain with endpoint pooling (`ngrok http 8503 --url <domain> --pooling-enabled`), max 3 agents.
 - Gateway `BB_GATEWAY_MODE=legacy|stateless` (default legacy). Stateless keeps chat sessions in Supabase (`bb_chat_sessions`, optimistic locking), resident login token as Bearer.
 - Node enrollment: staff makes a one-time code in Web Admin (Services > Computers > Add computer, 15 min); the computer enrolls, receives gateway config and the Ngrok token from Supabase Vault (`bb_ngrok_authtoken`), sends a heartbeat every 20 s. Local identity is DPAPI-encrypted in `.private/node-identity.bin`.
-- A computer joins the pooled tunnel only while its gateway and Ollama are healthy (`pool_tunnel.py`); the mobile app reads the address at runtime (`lib/api/gatewayUrl.ts`) and retries once on tunnel failure.
+- A computer joins the pooled tunnel only while its gateway, the Barangay Bot and Ollama are healthy (`pool_tunnel.py`); the mobile app reads the address at runtime (`lib/api/gatewayUrl.ts`) and retries once on tunnel failure.
 - Migrations 20261213000100..000500 are applied live and recorded (sessions, knowledge read, roles lock, service_nodes, ngrok token setter).
 
 ## Installer (Phase 4), in `installer/`
@@ -29,8 +33,7 @@ computer is down another serves), free tools only, only staff-approved computers
 - Install is self-contained in `%LOCALAPPDATA%\BosesBantay` (or the folder chosen): own Ollama on port 11435, models in `models\ollama`
   and `models\huggingface` (copied if found on the computer, else downloaded), own venvs, `.env` with a generated local key.
 - When setup finishes it opens the Services App; the desktop shortcut starts it with pythonw. Opening the exe again on an installed computer opens the app (setup re-runs only for a newer package; marker `.private/install-complete.json`).
-- Tests: `python -m unittest installer.test_installer installer.test_setup_gui` style, run from `installer/` (40 tests pass) plus `services/chatbot/rag-bot/test_*.py`
-  (17 older failures are pre-existing: test_chat 5, test_start_all 8, test_expo_connection 1, 3 import errors).
+- Tests: `python -m unittest installer.test_installer installer.test_setup_gui` style, run from `installer/`, plus `python -m unittest discover` in `services/chatbot/rag-bot/`. All pass (2026-12-25).
 
 ## NOT verified yet (needs a real Windows run)
 winget installs, model download/copy, shortcut, the installer window's look, hand-off to the app, DPAPI, enrollment and heartbeat against live Supabase,

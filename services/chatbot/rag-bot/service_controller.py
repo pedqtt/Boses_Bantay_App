@@ -23,6 +23,8 @@ import pool_tunnel
 from datetime import datetime, timezone, timedelta
 
 
+BOT = BACKEND.parent / 'bot-v2'  # the Barangay Bot, part of this app
+
 SNAPSHOT_SCRIPT = r'''
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'Stop'
@@ -56,7 +58,8 @@ ConvertTo-Json -InputObject $results -Compress
 
 
 TUNNEL_RETRY_SECONDS = (3, 10)  # waits before the second and third try
-READY_SECONDS = {'ollama': 90, 'whisper': 300, 'api': 90, 'ngrok': 60, 'docs': 45}  # the longest each may take
+READY_SECONDS = {'ollama': 90, 'whisper': 300, 'api': 90, 'ngrok': 60, 'botv2': 180}  # the longest each may take
+BOT_INSTALL_SECONDS = 1800  # the bot's first start also installs its Python packages
 
 
 NGROK_NEEDED = (3, 20)  # older agents do not know --url and --pooling-enabled
@@ -108,22 +111,11 @@ def explain_start(text):
     return lines[-1][:140] if lines else 'It closed without saying why. Open Logs for details.'
 
 
-def find_web_admin(settings):
-    """The Web Admin folder that holds the document service, or None. Optional: without it the panel just hides that service."""
+def find_admin_env(settings):
+    """The .env that holds the administrator database key, or None (read only to check it exists; never shown).
+    Only the administrator's computer has one. The bot needs it to add, approve and remove documents."""
     home = Path(os.environ.get('USERPROFILE', '') or Path.home())
-    candidates = [settings.get('WEB_ADMIN_DIR'), PROJECT.parent / 'BosesBantay-Web-Admin',
-                  home / 'Downloads' / 'BOSES_BANTAY' / 'BosesBantay-Web-Admin',
-                  home / 'Downloads' / 'BOSES BANTAY' / 'BosesBantay-Web-Admin']
-    for item in candidates:
-        if item and (Path(item) / 'services' / 'document-admin' / 'server.py').is_file():
-            return Path(item) / 'services' / 'document-admin'
-    return None
-
-
-def find_admin_env(settings, folder):
-    """The shared .env that holds the administrator database key (read only to check it exists; never shown)."""
-    home = Path(os.environ.get('USERPROFILE', '') or Path.home())
-    candidates = [settings.get('WEB_ADMIN_ENV_FILE'), os.environ.get('BOSES_BANTAY_ENV_FILE'), Path(folder).parents[2] / '.env',
+    candidates = [settings.get('WEB_ADMIN_ENV_FILE'), os.environ.get('BOSES_BANTAY_ENV_FILE'), shared_env_path(),
                   home / 'Downloads' / 'BOSES_BANTAY' / '.env', home / 'Downloads' / 'BOSES BANTAY' / '.env']
     for item in candidates:
         try:
@@ -167,14 +159,14 @@ class ServiceController:
         env = self.settings()
         voice = urlparse(env.get('VOICE_UPSTREAM_URL') or 'http://127.0.0.1:8000')
         ollama = urlparse(env.get('OLLAMA_HOST') or 'http://localhost:11434')
-        extra = [Service('docs','Document service','Uploads and the knowledge base in the Web Admin',8766,'http://127.0.0.1:8766/')] if find_web_admin(env) else []
         return [
             Service('expo','Expo','Mobile app development server',8081,'http://127.0.0.1:8081/status'),
             Service('api','Chatbot API','Chat and voice gateway for the mobile app',8503,'http://127.0.0.1:8503/health'),
             Service('ngrok','Ngrok tunnel','Public HTTPS access to this laptop gateway',4040,'http://127.0.0.1:4040/api/tunnels'),
             Service('whisper','Whisper','Audio transcription worker',voice.port or 8000,'http://127.0.0.1:'+str(voice.port or 8000)+'/health'),
             Service('ollama','Ollama','Local AI models for chat and report helpers',ollama.port or 11434,(env.get('OLLAMA_HOST') or 'http://localhost:11434').rstrip('/')+'/api/tags'),
-        ] + extra
+            Service('botv2','Barangay Bot','Answers residents and keeps the documents',8765,'http://127.0.0.1:8765/api/config'),
+        ]
 
     def ngrok_binary(self):
         if self._ngrok_binary_checked:
@@ -293,7 +285,7 @@ class ServiceController:
         if tags:
             try:models=[item.get('name','') for item in json.loads(tags).get('models',[])]
             except (ValueError,AttributeError):models=[]
-        required=[env.get('CHAT_MODEL') or 'qwen3:4b',env.get('CHAT_EMBED_MODEL') or 'nomic-embed-text']
+        active=models_in_use(env);required=[active['chat'],active['embedding']]
         missing=[name for name in required if not any(model==name or model==name+':latest' for model in models)]
         add('Ollama models',bool(tags) and not missing,'Installed' if tags and not missing else ('Missing: '+', '.join(missing) if tags else 'Start Ollama to check the configured chat and embedding models.'))
         # A host set up by the installer is 'stateless': it needs no server key, and enrollment
@@ -344,8 +336,8 @@ class ServiceController:
             return bool(executable and name=='ngrok.exe' and normalized(executable) in command and re.search(r'\bhttp\b',command) and re.search(r'\b8503\b',command) and normalized(self.private/'ngrok-agent.log') in command)
         if service.id == 'api':
             return name in {'python.exe','pythonw.exe'} and normalized(BACKEND) in command and bool(re.search(r'\bmobile_api\.py\b',command))
-        if service.id == 'docs':
-            return name in {'python.exe','pythonw.exe'} and 'document-admin/server.py' in command  # one per computer: it owns the port, wherever it was started from
+        if service.id == 'botv2':  # also the older separate copy (langchain-rag), so an update can replace it
+            return name in {'python.exe','pythonw.exe'} and bool(re.search(r'/(?:bot-v2|langchain-rag)/(?:start|app)\.py\b',command))
         if service.id == 'launcher':
             return name in {'python.exe','pythonw.exe'} and normalized(BACKEND) in command and bool(re.search(r'\bstart_all\.py\b',command))
         if service.id == 'whisper':
@@ -466,16 +458,15 @@ class ServiceController:
                 if settings.get('OLLAMA_HOST'): env['OLLAMA_URL'] = settings['OLLAMA_HOST']
                 for k in ['WHISPER_MODEL','WHISPER_DEVICE','WHISPER_COMPUTE_TYPE','WHISPER_LANGUAGE']:
                     if settings.get(k): env[k] = settings[k]
-            elif service_id == 'docs':
-                folder = find_web_admin(settings)
-                if not folder: raise RuntimeError('The Web Admin folder was not found. Keep BosesBantay-Web-Admin next to this app, or set WEB_ADMIN_DIR.')
-                if not (BACKEND/'.venv/Scripts/python.exe').is_file(): raise RuntimeError('The chatbot Python environment is missing. Run the setup file again.')
-                admin_env = find_admin_env(settings, folder)
-                if not admin_env: raise RuntimeError('The document service needs the administrator database key, which is not set on this computer. Add it to the Web Admin .env file, then try again.')
-                env['BOSES_BANTAY_ENV_FILE'] = str(admin_env)  # the one file that holds the admin key; the host .env deliberately does not
-                arguments = [str(BACKEND/'.venv/Scripts/python.exe'),str(folder/'server.py'),'--rag-root',str(BACKEND).replace('\\','/'),'--port',str(service.port)]
-                env['BOSES_RAG_ROOT'] = str(BACKEND); env['PYTHONIOENCODING'] = 'utf-8'
-                cwd = folder
+            elif service_id == 'botv2':
+                cwd = BOT
+                if not (BOT/'start.py').is_file(): raise RuntimeError('The Barangay Bot files are missing. Run the setup file again.')
+                for k in ['EMBED_MODEL','VECTOR_STORE','DOCS_DIR','DB_DIR','BB_SUPABASE_SERVICE_ROLE_KEY']: env.pop(k,None)
+                env['CHAT_MODEL'] = models_in_use(settings)['chat']
+                env['OLLAMA_HOST_URL'] = settings.get('OLLAMA_HOST') or 'http://127.0.0.1:11434'
+                env['BOSES_BANTAY_ENV_FILE'] = str(find_admin_env(settings) or shared_env_path())
+                env['PYTHONIOENCODING'] = 'utf-8'
+                arguments = [str(BACKEND/'.venv/Scripts/python.exe'),str(BOT/'start.py')]
             elif service_id == 'ollama':
                 target = urlparse(settings.get('OLLAMA_HOST') or 'http://localhost:11434')
                 if target.hostname not in {'localhost','127.0.0.1'}: raise RuntimeError('This panel cannot start a remote Ollama server.')
@@ -506,7 +497,15 @@ class ServiceController:
                         return f'Public tunnel connected at {public_url}. Mobile, voice and the website status check now use this account endpoint. Restart Expo if it was already running so it reloads the updated URL.'
                     time.sleep(0.25)
                 return 'Ngrok did not publish an HTTPS URL for port 8503. Check the Ngrok logs and account connection.'
+            if service_id in ('ollama','api'): self.start_bot()
             return service.title+' is starting. Its status will update shortly.'
+
+    def start_bot(self):
+        """The bot comes on with the Chatbot API or Ollama. A problem here never stops the service that was asked for."""
+        try:
+            self.start('botv2')
+        except Exception as error:
+            self.record_event('botv2','Could not start: '+str(error))
 
     def _new_log_text(self, service_id, offset):
         try:
@@ -564,7 +563,10 @@ class ServiceController:
                     if 'automatically once' in message:
                         return True, 'waiting'
             gone = 0
-            while time.monotonic() - began < READY_SECONDS.get(service_id, 90):
+            allowed = READY_SECONDS.get(service_id, 90)
+            if service_id == 'botv2' and not (BOT / '.venv' / 'installed.sha256').is_file():
+                allowed = BOT_INSTALL_SECONDS
+            while time.monotonic() - began < allowed:
                 state = self.status(service, self.snapshot())
                 if state['label'] == 'Running':
                     return True, ''
@@ -574,7 +576,7 @@ class ServiceController:
                 report('starting', int(time.monotonic() - began))
                 if cancel.wait(1):
                     return False, 'cancelled'
-            return False, f'Not ready after {READY_SECONDS.get(service_id, 90)} seconds. Open Logs for details.'
+            return False, f'Not ready after {allowed} seconds. Open Logs for details.'
         except Exception as error:
             return False, str(error)
 
@@ -604,7 +606,7 @@ class ServiceController:
     def start_all(self, expo_mode='lan', include_expo=True):
         with self.lock:
             messages=[]
-            for key in ['ollama','whisper','api','ngrok']+(['docs'] if find_web_admin(self.settings()) else [])+(['expo'] if include_expo else []):
+            for key in ['ollama','whisper','botv2','api','ngrok']+(['expo'] if include_expo else []):
                 try: messages.append(self.start(key,expo_mode=expo_mode) if key=='expo' else self.start(key))
                 except Exception as error: messages.append(next(s.title for s in self.services() if s.id==key)+': '+str(error))
             return messages
@@ -617,7 +619,7 @@ class ServiceController:
             launcher=Service('launcher','Startup launcher','',0,'')
             targets=self.targets(launcher,self.snapshot())
             if targets: messages.append(self.stop_targets(targets,launcher.title))
-            for key in ['expo','docs','ngrok','api','whisper','ollama']:
+            for key in ['expo','ngrok','api','botv2','whisper','ollama']:
                 try: messages.append(self.stop(key))
                 except Exception as error: messages.append(str(error))
             return messages

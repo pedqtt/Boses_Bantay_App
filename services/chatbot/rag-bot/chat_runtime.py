@@ -28,11 +28,3 @@ def runtime_logger():
         logger.setLevel(logging.INFO)
         logger.propagate = False
     return logger
-
-
-def fallback_language(question):
-    """Best-effort language fallback only if routing itself is unavailable."""
-    words = set(re.findall(r'\w+', question.casefold())) if isinstance(question, str) else set()
-    tagalog = words & {'paano', 'magkano', 'ano', 'ang', 'mga', 'saan', 'salamat', 'kumusta', 'pakisubukan', 'po', 'ako', 'ng', 'ba', 'ito'}
-    english = words & {'hello', 'help', 'please', 'what', 'how', 'guide', 'steps', 'requirements', 'upload', 'file', 'explain'}
-    return 'taglish' if tagalog and english else 'tagalog' if tagalog else 'english'

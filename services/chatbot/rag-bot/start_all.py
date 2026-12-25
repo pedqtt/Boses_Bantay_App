@@ -156,7 +156,7 @@ def main():
     else:
         print('Ollama is already running.')
     installed = {m['name'] for m in json.loads(tags)['models']}
-    required_models = [backend_env.get('CHAT_MODEL') or 'qwen3:4b', backend_env.get('CHAT_EMBED_MODEL') or 'nomic-embed-text']
+    required_models = [backend_env.get('BOT_MODEL') or 'gemma4:e4b', 'bge-m3']
     missing = [name for name in required_models
                if name not in installed and name + ':latest' not in installed]
     if missing:
@@ -177,13 +177,19 @@ def main():
 
     ensure_voice(backend_env, key)
 
+    if not read_url('http://127.0.0.1:8765/api/config'):
+        print('Starting the Barangay Bot (the first start installs its parts)...')
+        bot_env = {**os.environ, 'CHAT_MODEL': required_models[0], 'OLLAMA_HOST_URL': host, 'BOSES_BANTAY_ENV_FILE': str(env_file)}
+        process = hidden_process([sys.executable, str(BACKEND.parent / 'bot-v2' / 'start.py')], 'startup-bot.log', cwd=BACKEND.parent / 'bot-v2', env=bot_env)
+        wait_ready('http://127.0.0.1:8765/api/config', lambda text: 'max_turns' in text, process, seconds=1800)
+
     health = read_url('http://127.0.0.1:8503/health')
     if health is not None and not api_ready(health):
         raise RuntimeError('Port 8503 belongs to another service. Close that service or change its port.')
     if not health:
         print('Starting mobile chatbot API...')
         api_env = os.environ.copy()
-        for name in ['RAG_API_KEY', 'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'OLLAMA_HOST', 'CHAT_MODEL', 'CHAT_KEEP_ALIVE', 'CHAT_NUM_CTX', 'CHAT_CONCISE_NUM_PREDICT', 'CHAT_EMBED_MODEL', 'VOICE_UPSTREAM_URL','VOICE_UPSTREAM_API_KEY','WEB_ADMIN_ORIGINS']:
+        for name in ['RAG_API_KEY', 'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'OLLAMA_HOST', 'VOICE_UPSTREAM_URL','VOICE_UPSTREAM_API_KEY','WEB_ADMIN_ORIGINS']:
             if backend_env.get(name):
                 api_env[name] = backend_env[name]
         process = hidden_process([sys.executable, str(BACKEND / 'mobile_api.py'), '--host', '0.0.0.0', '--port', '8503'], 'startup-mobile-api.log', env=api_env)

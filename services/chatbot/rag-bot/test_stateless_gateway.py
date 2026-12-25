@@ -8,11 +8,10 @@ import io
 import json
 import threading
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from chat import ChatEvent, Passage
 from mobile_api import BoundedServer, MobileChat, handler_for
 from resident_auth import AuthUnavailable, ResidentAuth, bearer_token
 from sessions import SessionAccessDenied, SessionConflict, SupabaseSessionStore
@@ -75,11 +74,15 @@ class FakeSupabase:
         self._deny(request, 404)
 
 
-def host(fake, db=None, models=None):
+REPLY = {'answer': 'Fictional answer.', 'language': 'english', 'status': 'answer', 'sources': [], 'suggestions': [], 'retryable': False}
+
+
+def host(fake, bot=None):
     """One 'host computer' running the gateway in stateless mode."""
-    return MobileChat(None, b'', None, models or MagicMock(),
-        resident_store_factory=lambda token: SupabaseSessionStore(BASE, 'sb_publishable_test', token, opener=fake),
-        resident_database_factory=lambda token: db or MagicMock())
+    if bot is None:
+        bot = MagicMock(); bot.starters.return_value = []; bot.ask.return_value = dict(REPLY)
+    return MobileChat(None, b'', bot,
+        resident_store_factory=lambda token: SupabaseSessionStore(BASE, 'sb_publishable_test', token, opener=fake))
 
 
 class SupabaseSessionStoreTests(unittest.TestCase):
@@ -170,11 +173,12 @@ class StatelessGatewayTests(unittest.TestCase):
         resident = 'token-resident-a-0001'
         session = self.send(host_a, '/api/session', {}, resident)
         first = self.send(host_a, '/api/chat', {'session_id': session['session_id'], 'query': '1'}, resident)
-        self.assertEqual(first['current_step'], 'topics')
+        self.assertEqual(first['answer'], REPLY['answer'])
         # Host A shuts down; the next message lands on host B.
         self.servers[0][0].shutdown()
         second = self.send(host_b, '/api/chat', {'session_id': session['session_id'], 'query': 'Back'}, resident)
-        self.assertEqual(second['current_step'], 'categories')  # B knew where the resident was
+        self.assertEqual(second['answer'], REPLY['answer'])
+        self.assertEqual(self.fake.rows[session['session_id']]['version'], 3)  # B continued A's session
 
     def test_login_required_and_sessions_are_private(self):
         base = self.start(host(self.fake))
@@ -194,19 +198,13 @@ class StatelessGatewayTests(unittest.TestCase):
             self.send(base, '/api/session', {}, 'token-resident-a-0001')
         self.assertEqual(caught.exception.code, 503)
 
-    def test_answers_retrieve_as_the_resident(self):
-        seen = []
-        engine = host(self.fake)
-        engine.resident_database_factory = lambda token: seen.append(token) or MagicMock()
-        base = self.start(engine)
-        token = 'token-resident-a-0001'
+    def test_the_bot_reads_as_the_resident(self):
+        bot = MagicMock(); bot.starters.return_value = []; bot.ask.return_value = dict(REPLY)
+        base, token = self.start(host(self.fake, bot)), 'token-resident-a-0001'
         session = self.send(base, '/api/session', {}, token)['session_id']
-        def answer(query, *args, **kwargs):
-            return iter([ChatEvent('text', 'Fictional answer [1].'), ChatEvent('done', sources=(Passage(1, 'x', 'guide.pdf', 1, .9),))])
-        with patch('menu_chat.stream_answer', side_effect=answer):
-            result = self.send(base, '/api/chat', {'session_id': session, 'query': 'Barangay clearance'}, token)
-        self.assertEqual(result['sources'][0]['documentTitle'], 'guide.pdf')
-        self.assertEqual(seen, [token])  # database client was created with the resident's token
+        self.send(base, '/api/chat', {'session_id': session, 'query': 'Barangay clearance'}, token)
+        self.assertEqual(bot.ask.call_args.args, (session, 'Barangay clearance', token))
+        self.assertEqual(bot.starters.call_args.args, (token,))
 
 
 if __name__ == '__main__':

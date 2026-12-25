@@ -4,8 +4,8 @@ Used by the Services App's "AI models" page and by the setup window, which runs
 before the app's Python packages exist, so this module must not import them.
 
 Chat and helper models are Ollama models. Speech models are faster-whisper models
-kept in the Hugging Face cache. The embedding model is fixed: the knowledge base in
-Supabase was indexed with it, so switching it would break search.
+kept in the Hugging Face cache. The embedding model is fixed: the documents in
+Supabase were indexed with it, so switching it would break search.
 """
 import json
 import re
@@ -15,15 +15,17 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-DEFAULT_CHAT_MODEL = 'qwen3:4b'
+DEFAULT_CHAT_MODEL = 'gemma4:e4b'
 DEFAULT_HELPER_MODEL = 'qwen3:8b'
-DEFAULT_EMBED_MODEL = 'nomic-embed-text'
+DEFAULT_EMBED_MODEL = 'bge-m3'
 DEFAULT_SPEECH_MODEL = 'large-v3'
 
 # (name, approximate download in GB, short note). Any other Ollama name can be typed in.
 CHAT_CATALOG = [
-    ('qwen3:4b', 2.6, 'Default. Tested with Boses Bantay.'),
-    ('qwen3:8b', 5.2, 'Better answers, needs more memory.'),
+    ('gemma4:e4b', 6.6, 'Default. Tested with Boses Bantay.'),
+    ('gemma4:e2b', 4.6, 'For computers with less memory.'),
+    ('qwen3:8b', 5.2, 'Alibaba Qwen, medium.'),
+    ('qwen3:4b', 2.6, 'Alibaba Qwen, small.'),
     ('gemma3:4b', 3.3, 'Google Gemma, small.'),
     ('llama3.2:3b', 2.0, 'Meta Llama, light and fast.'),
     ('phi4-mini', 2.5, 'Microsoft Phi, light.'),
@@ -37,11 +39,11 @@ SPEECH_CATALOG = [
     ('large-v3', 3.1, 'Most accurate. Best with an NVIDIA card.'),
 ]
 SPEECH_SIZES = [name for name, _, _ in SPEECH_CATALOG]
-EMBED_SIZE = 0.3
+EMBED_SIZE = 1.2
 # The features the models serve. The setup window and the AI models page both read this.
 FEATURES = {
-    'chatbot': {'title': 'Resident chatbot', 'need': 'Required', 'service': 'api', 'role': 'chat',
-                'about': 'Answers residents in the mobile chat and the Web Admin test chat.'},
+    'chatbot': {'title': 'Resident chatbot', 'need': 'Required', 'service': 'botv2', 'role': 'chat',
+                'about': 'Answers residents in the mobile chat and staff in the Web Admin.'},
     'voice': {'title': 'Voice reports', 'need': 'Required', 'service': 'whisper', 'role': 'speech',
               'about': 'Turns a resident\'s recorded report into text.'},
     'assistant': {'title': 'Report assistant', 'need': 'Optional', 'service': 'whisper', 'role': 'helper',
@@ -58,7 +60,7 @@ def size_of(name):
 
 
 # Which .env setting each switchable role is saved in.
-ROLE_SETTINGS = {'chat': 'BB_CHAT_MODEL', 'helper': 'VOICE_LLM_MODEL', 'speech': 'WHISPER_MODEL'}
+ROLE_SETTINGS = {'chat': 'BB_BOT_MODEL', 'helper': 'VOICE_LLM_MODEL', 'speech': 'WHISPER_MODEL'}
 NAME_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*){0,2}(:[A-Za-z0-9._-]+)?$')
 
 
@@ -108,10 +110,10 @@ def same_model(a, b):
 def active_models(settings):
     """The models the services use right now, from the runtime settings."""
     return {
-        'chat': settings.get('CHAT_MODEL') or DEFAULT_CHAT_MODEL,
+        'chat': settings.get('BOT_MODEL') or DEFAULT_CHAT_MODEL,
         'helper': settings.get('VOICE_LLM_MODEL') or DEFAULT_HELPER_MODEL,
         'speech': settings.get('WHISPER_MODEL') or DEFAULT_SPEECH_MODEL,
-        'embedding': settings.get('CHAT_EMBED_MODEL') or DEFAULT_EMBED_MODEL,
+        'embedding': DEFAULT_EMBED_MODEL,
     }
 
 
@@ -142,7 +144,7 @@ def pull_model(host, name, progress=None, cancel=None):
     """Download a model through Ollama. progress(status, fraction or None).
     With a fraction, status is the amount, speed and time left for the whole model."""
     if not valid_name(name):
-        raise ModelError('That is not a valid model name. Use a name such as qwen3:4b.')
+        raise ModelError('That is not a valid model name. Use a name such as gemma4:e4b.')
     layers, meter = {}, Meter()  # a model is several files; show them as one download
     try:
         with _request(host, '/api/pull', {'model': name, 'stream': True}, 'POST', 120) as response:
