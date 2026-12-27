@@ -72,6 +72,20 @@ class MobileChatTests(unittest.TestCase):
         store = store or MagicMock()
         return MobileChat(None, b'', bot, resident_store_factory=lambda token: store), store
 
+    def test_fee_answers_can_be_checked_for_corrections(self):
+        seen = []
+        bot = BotClient(opener=answering([{'index': 0, 'state': 'checking', 'text': None}], seen))
+        engine, store = self.engine(bot)
+        item = {'question': 'Clearance fee? call 09171234567', 'fees': ['₱50'], 'at': 1, 'name': 'Ana'}
+        self.assertEqual(engine.corrections({'answers': [item]})['corrections'][0]['state'], 'checking')
+        self.assertNotIn('09171234567', json.dumps(seen))
+        self.assertEqual(set(seen[0]['answers'][0]), {'question', 'fees', 'at'})
+        store.save.assert_not_called()
+        self.assertEqual(engine.corrections({'answers': []}), {'corrections': []})
+        for bad in (None, [item] * 11, [{**item, 'question': ''}], [{**item, 'at': 'now'}], [{**item, 'fees': [1]}], ['x']):
+            with self.assertRaises(APIError):
+                engine.corrections({'answers': bad})
+
     def test_personal_details_are_removed_and_session_is_kept_alive(self):
         seen = []
         engine, store = self.engine(BotClient(opener=answering(BODY, seen)))

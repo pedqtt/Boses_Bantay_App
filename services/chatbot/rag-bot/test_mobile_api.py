@@ -15,7 +15,7 @@ REPLY={'answer':'Ang bayad ay ₱50.','language':'tagalog','status':'answer','so
 class MobileAPITests(unittest.TestCase):
     def setUp(self):
         self.store=MemorySessionStore()
-        self.bot=MagicMock(); self.bot.starters.return_value=['How much is a cedula?']; self.bot.ask.return_value=dict(REPLY)
+        self.bot=MagicMock(); self.bot.starters.return_value=['How much is a cedula?']; self.bot.ask.return_value=dict(REPLY); self.bot.ready.return_value=False
         self.engine=MobileChat(self.store,b'x'*32,self.bot)
 
     def test_opening_greets_with_starters_and_does_not_ask_the_bot(self):
@@ -65,6 +65,36 @@ class MobileAPITests(unittest.TestCase):
         for thread in threads: thread.join(5)
         self.assertEqual(answers,{n:f'q{n}' for n in range(8)})
         self.assertEqual(most[0],1); self.assertEqual(order,[f'q{n}' for n in range(8)])
+
+    def crowd(self,ready,at_once=1,same_chat=False):
+        """Six questions while the first is still being answered. Returns the order they were answered in and the most at one time."""
+        order,active,most,go=[],[0],[0],threading.Event()
+        def slow(key,question,token):
+            active[0]+=1; most[0]=max(most[0],active[0])
+            go.wait(5) if question=='q0' else time.sleep(.02)
+            order.append(question); active[0]-=1
+            return {**REPLY,'answer':question}
+        self.bot.ask.side_effect=slow; self.bot.ready.side_effect=lambda key,question,token:question in ready
+        one=self.engine.new_session()['session_id']; answers={}
+        tokens=[one if same_chat else self.engine.new_session()['session_id'] for _ in range(6)]
+        with patch('mobile_api.AT_ONCE',at_once):
+            threads=[threading.Thread(target=lambda n=n:answers.update({n:self.ask(tokens[n],f'q{n}')['answer']})) for n in range(6)]
+            for thread in threads: thread.start(); time.sleep(.03)
+            time.sleep(.2); go.set()
+            for thread in threads: thread.join(5)
+        self.assertEqual(answers,{n:f'q{n}' for n in range(6)})
+        self.assertEqual((self.engine.busy,list(self.engine.line)),([],[]))
+        return order,most[0]
+
+    def test_a_call_for_help_and_a_known_answer_do_not_wait_in_line(self):
+        self.assertEqual(self.crowd({'q3','q5'})[0],['q3','q5','q0','q1','q2','q4'])
+
+    def test_one_chat_gets_one_answer_at_a_time(self):
+        order,most=self.crowd({'q3'},at_once=3,same_chat=True)
+        self.assertEqual((order,most),([f'q{n}' for n in range(6)],1))
+
+    def test_nobody_is_left_behind_when_all_skip_the_line(self):
+        self.crowd({f'q{n}' for n in range(6)},at_once=2)
 
     def test_asking_again_with_the_same_id_does_not_answer_twice(self):
         token=self.engine.new_session()['session_id']; release=threading.Event()

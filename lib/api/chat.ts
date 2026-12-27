@@ -13,7 +13,12 @@ export type ChatMessage = {
   retryQuery?: string;
   language?: "english" | "tagalog" | "taglish";
   currentStep?: "categories" | "topics" | "detail" | "answer";
+  about?: FeeAnswer;
 };
+
+/** An answer with a fee, kept on this phone so a later correction can be shown (lib/api/feeAnswers.ts). */
+export type FeeAnswer = { question: string; fees: string[]; at: number; language: "english" | "tagalog" | "taglish" };
+export type Correction = { answer: FeeAnswer; state: "corrected" | "checking" | "changed"; text?: string };
 
 export const CHAT_GREETING = menu.greeting;
 export const CHAT_CLOSING = menu.closing.taglish;
@@ -66,6 +71,19 @@ export async function openBotSession(): Promise<{ sessionId: string; starters: s
   return { sessionId: body.session_id, starters };
 }
 
+/** Which of these earlier answers did the barangay correct? An older server does not know this, and then nothing is shown. */
+export async function findCorrections(answers: FeeAnswer[]): Promise<Correction[]> {
+  if (!answers.length) return [];
+  const payload = { answers: answers.map(({ question, fees, at }) => ({ question, fees, at })) };
+  const body = await withGatewayRetry((url) => request(url, legacyKey(), "/api/corrections", payload, 20_000));
+  return (Array.isArray(body?.corrections) ? body.corrections : []).flatMap((item: any): Correction[] => {
+    const answer = answers[item?.index];
+    const text = typeof item?.text === "string" && item.text.trim() ? item.text.trim() : undefined;
+    if (!answer || !["corrected", "checking", "changed"].includes(item.state) || (item.state === "corrected" && !text)) return [];
+    return [{ answer, state: item.state, text }];
+  });
+}
+
 export async function createBotSession(): Promise<string> {
   return (await openBotSession()).sessionId;
 }
@@ -93,10 +111,13 @@ function parseBotMessage(text: string, body: any): ChatMessage {
   const replyText = suggestions.length && typeof body.displayAnswer === "string" && body.displayAnswer.trim()
     ? body.displayAnswer
     : menuAnswer || body.answer;
-  return { id: `bot-${Date.now()}`, from: "bot", text: replyText, citations, suggestions,
+  const language: FeeAnswer["language"] = body.language === "english" || body.language === "tagalog" ? body.language : "taglish";
+  const about = typeof body.about?.question === "string" && typeof body.about.at === "number" && Array.isArray(body.about.fees)
+    ? { question: body.about.question, fees: body.about.fees.filter((fee: unknown) => typeof fee === "string"), at: body.about.at, language } : undefined;
+  return { id: `bot-${Date.now()}`, from: "bot", text: replyText, citations, suggestions, about,
     status: body.status, retryable: body.retryable === true,
     retryQuery: body.retryable === true ? text : undefined,
-    language: body.language === "english" || body.language === "tagalog" ? body.language : "taglish",
+    language,
     currentStep: ["categories", "topics", "detail", "answer"].includes(body.current_step) ? body.current_step : undefined };
 }
 

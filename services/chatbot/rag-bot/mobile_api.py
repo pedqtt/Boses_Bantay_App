@@ -41,7 +41,8 @@ BOT_OFF = 'Hindi available ang Barangay-Bot ngayon. Pakisubukan muli mamaya.'
 BOT_SLOW = 'Matagal sumagot ang Barangay-Bot. Pakisubukan muli.'
 BOT_BUSY = 'Maraming nagtatanong ngayon. Pakisubukan muli sandali.'
 HEARTBEAT = 5         # seconds between "still working" signals to a waiting phone
-MAX_WAITING = 20      # questions in line on this computer; more are asked to try again
+AT_ONCE = 1           # questions answered at the same time. More is not faster: the graphics card is the limit (measured 26 December 2026)
+MAX_WAITING = 60      # questions in line on this computer; more are asked to try again
 GONE_AFTER = 45       # a question nobody has waited for this long is dropped from the line
 KEEP_ANSWER = 180     # an answer stays this long, for a phone that lost the connection and asks again
 
@@ -85,7 +86,7 @@ class MobileChat:
         self.lock = threading.Lock()
         self.line = collections.deque()   # questions waiting for their turn
         self.questions = {}               # (resident, session, request id) -> Question
-        self.working = False
+        self.busy = []                    # the chats that are being answered now
 
     def _store(self, resident):
         if resident is None:
@@ -150,26 +151,70 @@ class MobileChat:
                 if len(self.line) >= MAX_WAITING:
                     raise APIError(503, BOT_BUSY)
                 question = self.questions[key] = Question()
-                self.line.append((question, token, query.strip(), store, resident))
-                if not self.working:
-                    self.working = True
+                item = (question, token, query.strip(), store, resident)
+                self.line.append(item)
+                if len(self.busy) < AT_ONCE:
+                    self.busy.append(None)
                     threading.Thread(target=self._work, daemon=True).start()
+                else:
+                    threading.Thread(target=self._skip_line, args=(item,), daemon=True).start()
         return question.wait(still_here)
 
     def _work(self):
-        """The graphics card answers one question at a time, first come, first served."""
+        """Answers questions from the line, first come, first served. Up to AT_ONCE of these run. One chat gets one answer at a time."""
         while True:
             with self.lock:
-                if not self.line:
-                    self.working = False
+                self.busy.remove(None)
+                item = next((i for i in self.line if i[1] not in self.busy), None)
+                if item is None:
                     return
-                question, token, query, store, resident = self.line.popleft()
-            try:
-                if time.monotonic() - question.seen > GONE_AFTER:
-                    raise APIError(503, BOT_SLOW)
-                question.finish(self._answer(token, query, store, resident))
-            except Exception as error:
-                question.finish(error=error)
+                self.line.remove(item)
+                self.busy.append(item[1])
+            self._finish(item)
+
+    def _finish(self, item):
+        question, token, query, store, resident = item
+        try:
+            if time.monotonic() - question.seen > GONE_AFTER:
+                raise APIError(503, BOT_SLOW)
+            question.finish(self._answer(token, query, store, resident))
+        except Exception as error:
+            question.finish(error=error)
+        finally:
+            with self.lock:
+                self.busy[self.busy.index(token)] = None
+
+    def _skip_line(self, item):
+        """A call for help, or a question whose answer is already known, does not wait for the others."""
+        _, token, query, _, resident = item
+        if not self.bot.ready(token, redact_personal_text(query), resident.token if resident else ''):
+            return
+        with self.lock:
+            if item not in self.line or token in self.busy:
+                return  # it is being answered already
+            self.line.remove(item)
+            self.busy.append(token)
+        self._finish(item)
+        with self.lock:
+            if len(self.busy) > AT_ONCE:
+                self.busy.remove(None)  # the others already take the next questions
+                return
+        self._work()
+
+    def corrections(self, payload):
+        """The phone sends the fee answers it kept; it learns which ones were corrected. Nothing is logged or saved."""
+        answers = payload.get('answers')
+        good = isinstance(answers, list) and len(answers) <= 10 and all(
+            isinstance(item, dict) and isinstance(item.get('question'), str) and 0 < len(item['question']) <= 300
+            and isinstance(item.get('fees'), list) and len(item['fees']) <= 12 and all(isinstance(fee, str) and len(fee) <= 24 for fee in item['fees'])
+            and type(item.get('at')) in (int, float) for item in answers)
+        if not good:
+            raise APIError(400, 'Invalid list of answers.')
+        try:
+            found = self.bot.corrections([{key: item[key] for key in ('question', 'fees', 'at')} for item in answers]) if answers else []
+        except (BotUnavailable, TimeoutError):
+            raise APIError(503, BOT_OFF)
+        return {'corrections': found}
 
     def _answer(self, token, query, store, resident):
         state = store.load(token)  # refuses a session that belongs to someone else
@@ -365,7 +410,7 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
                     if not api_key or not hmac.compare_digest(provided.encode(), api_key.encode()):
                         raise APIError(401, 'Hindi tinanggap ang chatbot API key.')
                 voice_route = self.path in {'/transcribe','/extract','/summarize'}
-                if self.path not in {'/api/session','/api/chat','/api/chat/stream'} and not voice_route:
+                if self.path not in {'/api/session','/api/chat','/api/chat/stream','/api/corrections'} and not voice_route:
                     raise APIError(404, 'Not found')
                 if self.headers.get('Transfer-Encoding'):
                     raise APIError(400, 'Transfer encoding is not supported.')
@@ -395,7 +440,8 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
                     self.send_stream_event({'type': 'done', 'result': body})
                     runtime_logger().info('http request_id=%s method=POST route=/api/chat/stream status=200 duration_ms=%.1f', self.request_id, (time.perf_counter()-self.request_started)*1000)
                     return
-                body = engine.new_session(resident) if self.path == '/api/session' else engine.reply(payload, resident=resident)
+                body = (engine.new_session(resident) if self.path == '/api/session' else engine.corrections(payload) if self.path == '/api/corrections'
+                        else engine.reply(payload, resident=resident))
                 self.respond(200, body)
             except SessionAccessDenied:
                 body={'answer':'Hindi na valid ang chat session. Magsimula po ng bagong chat.','retryable':False,'status':'service_failure'}

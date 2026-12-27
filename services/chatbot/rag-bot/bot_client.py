@@ -74,10 +74,24 @@ class BotClient:
         text = re.sub(r'\n+Source: [^\n]*\s*$', '', text).replace('**', '').strip()  # the app shows plain text and its own source cards
         self.remember(key, question, text)
         tagalog = body.get('language') == 'tl'
-        return {'answer': text, 'status': 'answer', 'retryable': False, 'language': 'tagalog' if tagalog else 'english',
+        about = body.get('about') if isinstance(body.get('about'), dict) else None
+        return {**({'about': about} if about else {}), 'answer': text, 'status': 'answer', 'retryable': False, 'language': 'tagalog' if tagalog else 'english',
                 'current_step': 'answer', 'suggestions': [],
                 'sources': [{'id': number, 'documentTitle': str(s.get('document', '')), 'section': ('pahina ' if tagalog else 'page ') + str(s.get('page', '')),
                              'excerpt': re.sub(r'^\[[^\]\n]*\]\s*', '', str(s.get('excerpt', '')))} for number, s in enumerate(body.get('sources') or [], 1)]}
+
+    def corrections(self, answers):
+        """Which earlier answers did staff correct since? They are passed on without the resident's sign-in, and nothing is saved."""
+        answers = [{**item, 'question': redact_personal_text(item['question'])} for item in answers]
+        found = self._post('/api/resident/corrections', {'answers': answers}, 15)
+        return found if isinstance(found, list) else []
+
+    def ready(self, key, question, token=''):
+        """Can the bot answer this without the line? True for a call for help and for an answer it already has. An older bot does not know this."""
+        try:
+            return self._post('/api/resident/ready', {'question': question, 'history': self.history(key)}, 30, token).get('ready') is True
+        except Exception:
+            return False
 
     def starters(self, token=''):
         """Example questions for the empty chat screen. Any problem simply means none are shown."""

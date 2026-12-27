@@ -554,6 +554,8 @@ export async function signOut(userId?: string): Promise<void> {
   if (userId) {
     const { clearDraft } = await import("@/lib/api/reportDraft");
     await clearDraft(userId).catch(() => {});
+    const { clearFeeAnswers } = await import("@/lib/api/feeAnswers");
+    await clearFeeAnswers(userId).catch(() => {});
   }
   if (isSupabaseConfigured) {
     await supabase.auth.signOut();

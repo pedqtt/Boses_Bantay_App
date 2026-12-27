@@ -18,10 +18,13 @@ import { useKeyboardHandler } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useFocusEffect, useNavigation } from "expo-router";
 import { Ionicons } from "@/components/AppIcon";
-import { sendBotMessage, createBotSession, openBotSession, CHAT_CATEGORIES, CHAT_GREETING, CHAT_CLOSING, CHAT_CHOICE_LABELS, type ChatMessage } from "@/lib/api/chat";
+import { sendBotMessage, createBotSession, openBotSession, CHAT_CATEGORIES, CHAT_GREETING, CHAT_CLOSING, CHAT_CHOICE_LABELS, findCorrections, type ChatMessage, type Correction } from "@/lib/api/chat";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { colors } from "@/lib/theme";
 import { ChatResponse } from "@/components/chat/ChatResponse";
+import { CorrectionNotice } from "@/components/chat/CorrectionNotice";
+import { forgetFeeAnswer, loadFeeAnswers, rememberFeeAnswer } from "@/lib/api/feeAnswers";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { answerForDisplay, unwrapExcerpt } from "@/lib/chat/citation-presentation";
 
 
@@ -268,6 +271,32 @@ export default function BotScreen() {
   }
   useEffect(() => { loadStarters(); }, []);
 
+  // Answers with a fee are remembered on this phone. When the chat opens, ask if the barangay corrected any of them.
+  // Any failure is silent, and the next visit asks again.
+  const userRef = useRef<string | null>(null);
+  const [corrections, setCorrections] = useState<Correction[]>([]);
+  async function currentUser() {
+    if (!userRef.current && isSupabaseConfigured) userRef.current = (await supabase.auth.getSession()).data.session?.user.id ?? null;
+    return userRef.current;
+  }
+  async function loadCorrections() {
+    try {
+      const user = await currentUser();
+      if (!user) return;
+      const found = await findCorrections(await loadFeeAnswers(user));
+      if (mountedRef.current) setCorrections(found);
+    } catch { /* not shown this time */ }
+  }
+  useEffect(() => { loadCorrections(); }, []);
+  function remember(reply: ChatMessage) {
+    if (reply.about) currentUser().then((user) => { if (user) return rememberFeeAnswer(user, reply.about!); }).catch(() => {});
+  }
+  // A finished correction is forgotten once it was read. One that is still being checked comes back, so the result is shown too.
+  function closeCorrection(item: Correction) {
+    setCorrections((previous) => previous.filter((other) => other !== item));
+    if (item.state !== "checking") currentUser().then((user) => { if (user) return forgetFeeAnswer(user, item.answer); }).catch(() => {});
+  }
+
   // REDESIGNED — every earlier version of this (three of them: a fixed
   // insets formula, then a measure-on-show correction, then a measure-and-
   // guard version) was hand-rolled on top of RN's plain `Keyboard` module,
@@ -397,6 +426,7 @@ export default function BotScreen() {
         setStreamingText((previous) => previous + event.text);
         scrollRef.current?.scrollToEnd({ animated: true });
       });
+      remember(reply); // also when the resident already left this chat
       if (!mountedRef.current || generation !== generationRef.current) return;
       setSending(false);
       if (receivedLiveClaim) {
@@ -441,6 +471,14 @@ export default function BotScreen() {
             showsVerticalScrollIndicator={false}
             onContentSizeChange={() => { if (busy) scrollRef.current?.scrollToEnd({ animated: true }); }}
           >
+            {corrections.length > 0 ? (
+              <View style={{ gap: 12, paddingTop: 16 }}>
+                {corrections.map((item) => (
+                  <CorrectionNotice key={`${item.answer.at}-${item.answer.question}`} item={item} busy={busy}
+                    onDone={() => closeCorrection(item)} onAsk={() => { closeCorrection(item); handleSend(item.answer.question); }} />
+                ))}
+              </View>
+            ) : null}
             {isEmpty ? (
               <ChatEmptyState starters={starters} onPickStarter={(question) => handleSend(question)} />
             ) : (

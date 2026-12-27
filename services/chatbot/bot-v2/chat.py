@@ -1,6 +1,8 @@
 """Terminal RAG chatbot: python chat.py  (or python chat.py "question")"""
 import re as _re
-import sys, time
+from collections import OrderedDict
+import contextvars, sys, time
+from concurrent.futures import ThreadPoolExecutor
 from langchain_ollama import ChatOllama, OllamaEmbeddings
 from langchain_core.runnables import RunnableLambda
 from langchain_core.prompts import ChatPromptTemplate
@@ -34,12 +36,14 @@ def is_smalltalk(q):
 
 _OVERVIEW = _re.compile(r"\b(?:what|which|ano|anu|anong|ano-ano|list|ilista|saan)\b.*\b(?:services?|serbisyo|offer\w*|provid\w*|available|magagawa|maitutulong|documents?|dokumento|permits?|topics?|paksa)\b|\b(?:ano|what)\b.*\b(?:makuha|makukuha|get)\b.*\b(?:dito|here)\b|\bwhat (?:can|do) you (?:do|help|offer)\b|\b(?:mga )?(?:services?|serbisyo)\b.*\b(?:meron|mayroon|available|provided|inaalok)\b")
 _NOT_OVERVIEW = _re.compile(r"\b(?:magkano|bayad|fee|how much|paano|pano|how do|how to|requirements?|kailangan|steps?|hakbang|gaano katagal|how long)\b")
+_SUBJECT = _re.compile(r"\b(?:certificat\w*|sertipik\w*|clearances?|facilit\w*|pasilidad)\b")
 
 
 def is_overview(q):
     """"What services do you provide?" style questions: answered from the list of all services, not from a few best matches."""
     ql = q.lower()
-    return bool(_OVERVIEW.search(ql)) and not _NOT_OVERVIEW.search(ql)
+    # "What certificates are available?" names its own subject, so it needs the text of that section, not a list of titles.
+    return bool(_OVERVIEW.search(ql)) and not _NOT_OVERVIEW.search(ql) and not _SUBJECT.search(ql)
 
 
 def catalog(docs, limit=80):
@@ -53,21 +57,6 @@ def catalog(docs, limit=80):
             seen.add(key)
             out.append(Document(page_content=title, metadata=dict(d.metadata)))
     return out[:limit]
-
-
-# Example questions for an empty chat, each with a word its section title must have.
-_STARTERS = [("How do I get a barangay certificate?", "certification"), ("How do I apply for a business clearance?", "business"),
-             ("How much is a cedula?", "community tax"), ("How do I file a complaint?", "complaint"),
-             ("How do I rent a barangay facility?", "rental"), ("How do I get a building or construction permit?", "other clearances"),
-             ("How do I ask for medical help?", "medical"), ("When is garbage collected?", "garbage")]
-
-
-def starters(rows, limit=4):
-    """The examples the documents can answer. They rotate every day, so different services are seen."""
-    titles = " | ".join({(r.get("heading") or "").lower() for r in rows})
-    found = [q for q, word in _STARTERS if word in titles]
-    day = int(time.time() // 86400) % max(1, len(found))
-    return (found[day:] + found[:day])[:limit]
 
 
 # Everyday words and the official terms documents use for the same thing. General barangay vocabulary, not tied to any document.
@@ -90,7 +79,7 @@ def aliases(q):
     return [official for pat, official in _ALIASES if _re.search(rf"\b(?:{pat})\b", low) and official.lower() not in low]
 
 
-_HOWTO = _re.compile(r"\b(?:paano|pano|how (?:do|can|to)|kumuha|makakuha|requirements?|kailangan ko|do i need|what do i need|apply|mag-?apply|dadalhin)\b", _re.I)
+_HOWTO = _re.compile(r"\b(?:paano|pano|how (?:do|can|to)|kumuha|makakuha|requirements?|kailangan ko|do i need|what do i need|apply|mag-?apply|dadalhin)\b|\b(?:can|may|could) (?:i|we|(?:non-?)?residents?)\b.{0,20}\b(?:rent|reserve|get|request)\b|\bp[uw]+ede\b.{0,25}\b(?:mag-?renta|mag-?rent|umupa|kumuha|mag-?reserve)\b", _re.I)
 
 
 def _tokens(text):
@@ -104,7 +93,7 @@ class NothingApproved(Exception):
 def _store():
     """(meaning search, all passages) for the chosen store. Everything after this point is the same for both."""
     from langchain_core.documents import Document
-    emb = OllamaEmbeddings(model=config.EMBED_MODEL, base_url=config.OLLAMA_HOST)
+    emb = OllamaEmbeddings(model=config.EMBED_MODEL, base_url=config.OLLAMA_HOST, keep_alive=config.EMBED_KEEP)
     if config.VECTOR_STORE == "supabase":
         import supa
         def embed(q):
@@ -121,17 +110,20 @@ def _store():
     return (lambda q, k: db.similarity_search(q, k=k)), pool
 
 
+_pool, _pool2 = ThreadPoolExecutor(4), ThreadPoolExecutor(4)  # two, so a search never waits for a place held by itself
+
+
 def make_retriever(mode=None, k=None, expand=True):
     """Meaning search + keyword search (BM25), merged by rank (RRF). mode 'vector' = meaning only.
     expand: a best match that is one part of a longer section brings its other parts, so fee, steps and requirements stay together."""
     from rank_bm25 import BM25Okapi
     mode, k = mode or config.RETRIEVAL, k or config.TOP_K
     vector, load = _store()
-    cache = {"at": 0.0}
+    cache, ahead = {"at": 0.0}, {}
 
     def passages():  # re-read every 30 s, so an approval or removal takes effect without a restart
         if time.time() - cache["at"] > 30:
-            docs = load()
+            docs = list({(d.metadata.get("source"), d.page_content): d for d in load()}.values())  # a file sent twice at the same moment is stored twice
             if not docs:
                 raise NothingApproved
             toks = [_tokens(d.page_content) for d in docs]
@@ -139,10 +131,23 @@ def make_retriever(mode=None, k=None, expand=True):
         return cache["docs"], cache["bm"]
 
     def retrieve(q):
-        docs, bm = passages()
+        at, early = ahead.pop(q, (0, None))  # the search may have been started while the question was still being checked
+        if early and time.time() - at < 20:
+            try: return early.result()
+            except Exception: pass
+        return find(q)
+
+    def start(q):
+        """Begins the search for a question that is about to be asked."""
+        while len(ahead) > 20: ahead.pop(next(iter(ahead)), None)
+        ahead[q] = (time.time(), _pool.submit(contextvars.copy_context().run, find, q))
+
+    def find(q):
         q = " ".join([q] + [f"({t})" for t in aliases(q)])
+        meaning = _pool2.submit(contextvars.copy_context().run, vector, q, 20)  # at the same time as reading the library
+        docs, bm = passages()
         ranks = {}
-        for r, d in enumerate(vector(q, 20)):
+        for r, d in enumerate({d.page_content: d for d in meaning.result()}.values()):  # a part stored twice must not count twice
             ranks.setdefault(d.page_content, [d, 0])[1] += 1 / (20 + r)
         words = _tokens(q)
         if mode != "vector" and bm and words:
@@ -168,8 +173,47 @@ def make_retriever(mode=None, k=None, expand=True):
             if used + len(p.page_content) <= config.CTX_CHARS:
                 fit.append(p); used += len(p.page_content)
         return fit
-    retrieve.pool = lambda: passages()[0]
+    retrieve.pool, retrieve.start = (lambda: passages()[0]), start
     return retrieve
+
+
+_CERT = _re.compile(r"certif|sertipik|clearance|indigency|residency|katibayan|patunay|papel", _re.I)
+_COVERAGE = _re.compile(r"(^Section \w+\. (?:Coverage|Purposes?|Uses?)\b.*?$)(.*?)(?=^Section |\Z)", _re.I | _re.M | _re.S)
+_USE = _re.compile(r"^([•\-*] )(?![^:\n]*certif)([^:\n]{3,60}): (?![^\n]*(?:₱|\d))(.+)$", _re.M)
+USES = """
+(A line marked USED FOR says why people need that certificate. The barangay gives the certificate only. If this question asks for one of those things itself, `answer` says that the documents do not say the barangay gives it, but it can give the certificate needed for it. In Tagalog: "Walang nakasaad sa mga dokumento na nagbibigay nito ang barangay, pero puwede itong magbigay ng certificate na kailangan para dito." Do not say that the barangay does not give it, as the documents do not say.)"""
+
+
+# A question about one of these is never about what a certificate is for, even when the certificate section is the nearest one found.
+_NOT_USES = {"Garbage and cleanliness", "Facility rental", "Complaints and blotter", "Community tax (cedula)", "Business permit", "Officials and office hours"}
+
+
+def mark_uses(question, docs):
+    """The passages as the model reads them, and whether any was marked.
+    A certificate section lists what each certificate is for ("Indigency: burial assistance"), and the model read that as help the barangay gives.
+    So those lines are marked, but only when that section is the best match for a question that does not ask for a certificate.
+    Every other question reads the document as it is. The source shown to people never changes."""
+    texts = [d.page_content for d in docs]
+    import insights
+    if not docs or insights.topic_of(question) in _NOT_USES or _CERT.search(question) or not _CERT.search(docs[0].metadata.get("heading") or ""): return texts, False
+    mark = lambda part: part[1] + _USE.sub(lambda use: f"{use[1]}{use[2]} certificate. USED FOR (not given by the barangay): {use[3]}", part[2])
+    marked = [_COVERAGE.sub(mark, text) if _CERT.search(d.metadata.get("heading") or "") else text for d, text in zip(docs, texts)]
+    best = docs[0].metadata.get("heading")  # a long section is stored in parts, and any part of it may be the best match
+    return (marked, True) if any(new != old and d.metadata.get("heading") == best for d, new, old in zip(docs, marked, texts)) else (texts, False)
+
+
+recent = OrderedDict()  # what the model read for the latest answers, so follow-up questions need no second search
+
+
+def next_questions(question, said, tagalog):
+    """Questions to ask next, each with the words that answer it. suggest.py tries them on the bot before they are shown."""
+    import answer
+    kept = recent.get(question)
+    if not kept: return []
+    messages, context = kept
+    try: found = _llm(320).with_structured_output(answer.Nexts).invoke(messages + [("ai", said), ("human", answer.ASK_NEXT.format(lang="Write the questions in simple everyday Tagalog." if tagalog else "Write the questions in English."))])
+    except Exception: return []
+    return answer.useful_next(found.questions, question, said, context, 4)
 
 
 def build(full=False):
@@ -184,14 +228,38 @@ def build(full=False):
             break
         except Exception:
             time.sleep(2)
-    structured = llm.with_structured_output(answer.Answer)
-    prompt = ChatPromptTemplate.from_messages([("system", answer.SYSTEM), ("human", "{question}\n\n({lang})")])
+    ways = {rule: (ChatPromptTemplate.from_messages([("system", system), ("human", "{question}\n\n({lang})")]), llm.with_structured_output(shape))
+            for rule, system, shape in ((False, answer.SYSTEM, answer.Answer), (True, answer.SYSTEM_RULE, answer.RuleAnswer))}
 
     def tag(d):
         return f"{_re.split(r'[\\/]', d.metadata.get('source', '?'))[-1]} p.{d.metadata.get('page', 0) + 1}"
 
-    def finish(a, lang, docs, passages):
+    def close_to(a, docs, passages, rule):
+        """The text of the sections the answer came from. For a rule: the whole resolution or ordinance, as its parts belong together."""
+        place = lambda d: (d.metadata.get("source"), "" if rule else d.metadata.get("heading"))
+        used = {place(docs[int(n) - 1]) for n in answer.cited(a, passages)}
+        return "\n\n".join(f"({n}) {d.page_content}" for n, d in enumerate([d for d in docs if place(d) in used] or docs, 1))
+
+    def printed_reason(docs):
+        """The penalty line of these passages, when its document prints it only as a reason."""
+        for d in docs:
+            line = answer.printed_sanction([d.page_content])
+            if line: return line if answer.only_a_reason(line, [p.page_content for p in retriever.pool() if p.metadata.get("source") == d.metadata.get("source")]) else ""
+        return ""
+
+    def undecided(a, docs, passages):
+        """The penalty in this reply is printed only among the reasons of its document."""
+        if not getattr(a, "basis", "") or answer.declines(a): return False
+        files = {docs[int(n) - 1].metadata.get("source") for n in answer.cited(a, passages)}
+        return answer.only_a_reason(a.basis, [d.page_content for d in retriever.pool() if d.metadata.get("source") in files])
+
+    def finish(a, lang, docs, passages, q=""):
+        if docs and not a.topics: answer.add_fees(a, q, passages, docs)
+        note = answer.NOT_DECIDED[lang] if undecided(a, docs, passages) else ""
+        if note: a.confirm = False
         text = answer.render(a, lang, passages)
+        if note:
+            body, mark, source = text.partition("\n\nSource: "); text = f"{body}\n\n{note}{mark}{source}"
         if not full:
             return text
         ids = [] if not docs or a.topics or answer.declines(a) else answer.cited(a, passages)
@@ -204,14 +272,21 @@ def build(full=False):
         small = is_smalltalk(q)
         overview = not small and is_overview(q)
         docs = [] if small else catalog(retriever.pool()) if overview else retriever(q)
-        ctx = "\n\n".join(f"({n}) {d.page_content}" for n, d in enumerate(docs, 1)) or "(no documents needed for this message)"
+        texts, uses = mark_uses(q, [] if overview else docs)
+        ctx = "\n\n".join(f"({n}) {text}" for n, text in enumerate(texts or [d.page_content for d in docs], 1)) or "(no documents needed for this message)"
+        rule = bool(docs) and not overview and answer.is_rule(q)
         passages = {str(n): (tag(d), d.page_content) for n, d in enumerate(docs, 1)}
         hint = "Answer in simple everyday Tagalog." if lang == "tl" else "Answer in English."
         same = aliases(q)
-        nudge, best, short = (f"\n(In the documents this may be called: {'; '.join(same)}.)" if same and docs else ""), None, None
-        for _ in range(3):
+        prompt, structured = ways[rule]
+        firm, looked = None, False
+        nudge, best, short = (f"\n(In the documents this may be called: {'; '.join(same)}.)" if same and docs else "") + (USES if uses else ""), None, None
+        early = printed_reason(docs) if rule else ""
+        if early: nudge += answer.EARLY.format(line=early); looked = True
+        for _ in range(4 if rule else 3):
             try:
                 a = structured.invoke(prompt.invoke({"context": ctx, "question": q + nudge, "lang": hint}))
+                if rule: a = a.full()
             except Exception:
                 continue
             if answer.looks_broken(a):
@@ -221,28 +296,62 @@ def build(full=False):
             if not docs:
                 a.confirm, a.sources = False, []  # small talk: nothing to confirm or cite
             wrong = answer.ungrounded(a, ctx + "\n" + q) if docs else []
+            if docs and not overview and not answer.declines(a):
+                near = close_to(a, docs, passages, rule)  # follow-up questions come only from the part the answer used, so they stay on the matter
+                recent[q] = (prompt.invoke({"context": near, "question": q, "lang": hint}).to_messages(), near)
+                while len(recent) > 40: recent.popitem(last=False)
             if not wrong:
-                if docs and not short and not a.confirm and _HOWTO.search(q) and not answer.has_facts(a) and not answer.declines(a):
+                if rule and not looked and not a.basis and (answer.declines(a) or answer._DECLINE.search(a.answer)) and (line := answer.printed_sanction([d.page_content for d in docs])):
+                    looked = True; nudge += answer.LOOK_AGAIN.format(line=line)
+                    continue
+                if rule and not a.basis and not answer.declines(a): a.basis = answer.basis_of(a, [d.page_content for d in docs])
+                if not firm and undecided(a, docs, passages) and not (early and not answer._FIRM.search(a.answer)):
+                    firm = a; nudge += answer.REWORD.format(line=" ".join(a.basis.split())[:400])  # said as a rule in force: ask once for careful words
+                    continue
+                if firm: a.basis = firm.basis
+                if docs and not rule and not short and not a.confirm and _HOWTO.search(q) and not answer.has_facts(a) and not answer.declines(a):
                     short = a  # a "how do I" answer without requirements, steps or fee: ask once for the full version
                     nudge += "\n(Also fill who, requirements, steps, fee, time and where with everything the passages state about this.)"
                     continue
-                return finish(a, lang, docs, passages)
+                return finish(a, lang, docs, passages, q)
             if short:
                 break
             best = best or (a, wrong)
             nudge += "\n(Use only numbers, amounts, dates and times that are printed in the context.)"
+        if firm: return finish(firm, lang, docs, passages, q)
         if short:
-            return finish(short, lang, docs, passages)
+            return finish(short, lang, docs, passages, q)
         if best:  # still a number the documents do not contain: leave that part out and say to confirm
             a = answer.drop_ungrounded(*best)
             if a:
-                return finish(a, lang, docs, passages)
+                return finish(a, lang, docs, passages, q)
         return {"text": answer.FALLBACK[lang], "language": lang, "sources": []} if full else answer.FALLBACK[lang]
-    return RunnableLambda(run)
+    answers = RunnableLambda(run)
+    object.__setattr__(answers, "pool", retriever.pool)
+    object.__setattr__(answers, "start", lambda q: None if is_smalltalk(q) or is_overview(q) else retriever.start(q))
+    return answers
+
+
+class GiveWay(BaseException):
+    """Work in the background stops at once, because a person is waiting. Not an Exception, so no retry swallows it."""
+
+
+give_way = contextvars.ContextVar("give_way", default=None)  # set for work in the background: says whether it must stop now
+
+
+class _Model(ChatOllama):
+    """Closing the stream makes Ollama stop writing, so the graphics card is free for the person's question."""
+    def _create_chat_stream(self, *args, **kwargs):
+        stop, stream = give_way.get(), super()._create_chat_stream(*args, **kwargs)
+        try:
+            for part in stream:
+                if stop and stop(): raise GiveWay
+                yield part
+        finally: stream.close()
 
 
 def _llm(limit):
-    return ChatOllama(model=config.CHAT_MODEL, base_url=config.OLLAMA_HOST, temperature=0, reasoning=config.think(), num_predict=limit,
+    return _Model(model=config.CHAT_MODEL, base_url=config.OLLAMA_HOST, temperature=0, reasoning=config.think(), num_predict=limit,
                       num_ctx=config.NUM_CTX, keep_alive=config.KEEP_ALIVE, **config.extra_options())
 
 
@@ -288,6 +397,7 @@ def standalone(question, history):
          "Keep the language of the last question. Output only the question.\n\n"
          "Example chat: User: How much is a library card? -> last question: where do I get it? -> Where do I get a library card?\n"
          "Example chat: User: Magkano ang library card? -> last question: ano ang dadalhin? -> Ano ang dadalhin para sa library card?\n"
+         "Example chat: User: Can I bring my cat to the park? -> last question: what is the fine? -> What is the fine for bringing my cat to the park?\n"
          "Example chat: User: How much is a library card? -> last question: Who is the principal? -> Who is the principal?\n\n"
          "Chat:\n" + h + "\n\nLast question: " + question + "\nQuestion:")
     try:

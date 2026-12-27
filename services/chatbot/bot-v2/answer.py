@@ -19,6 +19,98 @@ class Answer(BaseModel):
     confirm: bool = Field(default=False, description="True ONLY when the context lacks part of what was asked.")
 
 
+class RuleAnswer(BaseModel):
+    # For questions about rules and penalties only. The small model answers ordinary questions worse when it has to think about this too.
+    penalty: str = Field(default="", description="The exact words of the line that prints the sanction (what is suspended, fined or refused, for whom, how long), copied. If no sanction is asked about, the line that prints the duty. Not general harm. Empty if none is printed.")  # found first, so the reply is built on it; not shown by itself
+    answer: str = Field(description="Direct reply in 1-3 short sentences, in the user's language.")
+    details: List[str] = Field(default_factory=list, description="Other facts the person needs about a rule or penalty: when it applies, to whom, how long, exceptions. Never repeats `answer`.")
+    sources: List[str] = Field(default_factory=list, description="Numbers of the passages the answer came from, for example 2.")
+    confirm: bool = Field(default=False, description="True ONLY when the context lacks part of what was asked.")
+
+    def full(self):
+        a = Full(answer=self.answer, sources=self.sources, confirm=self.confirm); a.details, a.basis = self.details, self.penalty; return a
+
+
+class Full(Answer):
+    details: List[str] = Field(default_factory=list)
+    basis: str = ""  # the printed line the reply is built on
+
+
+# A resolution or ordinance first gives its reasons, then what was decided. Only the second part is a rule.
+_CLAUSE = re.compile(r"(?=\b(?:WHEREAS|SAPAGKAT|NOW,? *THEREFORE|BE IT|KAYA NAMAN|IPINAPASYA)\b|\b(?:RESOLVED|Resolved)\b|^ *(?:SECTION|Section|SEC\.|Sec\.) *\d)", re.M)
+_REASON = re.compile(r"(?:WHEREAS|SAPAGKAT)\b")
+REWORD = """
+(Use this printed line for the penalty: "{line}" It is printed only among the reasons of this document, not in the part that was decided, so it may not be in force. State that penalty in full, not general harm, but do not start with yes or say that there is a penalty. Start `answer` with "According to the resolution, if" and say first what the person did or did not do, then what the barangay may do and for how long. In Tagalog start with "Ayon sa resolusyon, kung hindi" or "Ayon sa resolusyon, kung", and use "puwedeng". Call it an ordinance if it is one.)"""
+# The same, said before the first try, so most answers about such a penalty need one try and not two.
+EARLY = """
+(One passage prints this: "{line}" If it applies to what this person asks, copy it into `penalty` and state it in full, not general harm. It is printed only among the reasons of its document, not in the part that was decided, so it may not be in force: do not start with yes or say that there is a penalty. Start `answer` with "According to the resolution, if" and say first what the person did or did not do, then what the barangay may do and for how long. In Tagalog start with "Ayon sa resolusyon, kung hindi" or "Ayon sa resolusyon, kung", and use "puwedeng". Call it an ordinance if it is one. If that line is about something else than the question, ignore this note.)"""
+_FIRM = re.compile(r"^\W*(?:yes|oo|opo)\b|\bthere is a (?:penalty|violation|fine)\b|\bmay (?:parusa|multa|violation)\b", re.I)
+LOOK_AGAIN = """
+(One of the passages prints this: "{line}" If it applies to what this person asks, state it. If it is about something else, leave it out.)"""
+_SANCTION = re.compile(r"\bsuspend|\bfined?\b|\bpenalt|\bshall pay\b|\bmulta|\bparusa|\brevo[ck]|\bimpound", re.I)
+
+
+def printed_sanction(texts):
+    """The first line that prints a sanction in the passages, best match first."""
+    for text in texts:
+        for part in re.split(_CLAUSE.pattern + r"|\n(?=[•\-*#])|\n\n", text.split("\n", 1)[-1], flags=re.M):
+            if _SANCTION.search(part): return " ".join(part.split())[:400]
+    return ""
+
+
+def basis_of(a, texts):
+    """The printed line behind a reply that names a sanction, for when the model did not copy it."""
+    line = printed_sanction(texts) if re.search(_SANCTION.pattern + r"|suspin", a.answer, re.I) else ""
+    words = {w for w in _plain(line).split() if len(w) > 4}
+    return line if words and len(words & set(_plain(a.answer).split())) >= 0.35 * len(words) else ""
+
+
+NOT_DECIDED = {"en": "The document gives this only as a reason, not in the part that was decided. Please confirm with the Barangay Hall if it is being applied.",
+               "tl": "Nakasaad lang ito bilang dahilan sa dokumento, hindi sa bahaging pinagpasyahan. Kumpirmahin po sa Barangay Hall kung ipinapatupad ito."}
+
+
+def only_a_reason(basis, texts):
+    """Is this line printed in the reasons and nowhere in what was decided? texts: every passage of the documents that were cited."""
+    words = {w for w in _plain(basis).split() if len(w) > 3 or w.isdigit()} - {"whereas", "reason", "only", "that"}
+    if len(words) < 3: return False
+    best = {True: 0, False: 0}
+    for text in texts:
+        for part in _CLAUSE.split(text)[1:]:  # what comes before the first mark may be the end of an earlier line
+            reason = bool(_REASON.match(part))
+            best[reason] = max(best[reason], len(words & set(_plain(part).split())) / len(words))
+    return best[True] >= 0.6 and best[False] < 0.6
+
+
+_PRICE = re.compile(r"(?:₱|\bPHP|\bP) ?\d[\d,]*(?:\.\d+)?")
+
+
+def add_fees(a, question, passages, docs):
+    """"How do I get a barangay certificate?" names the whole service, so every fee printed for that service applies. The model sometimes leaves one out.
+    A question that names one kind ("certificate of residency") keeps what the model chose."""
+    if not a.fee: return
+    asked = [w for w in _plain(question).split() if len(w) > 3 and w not in _ASKING]
+    for heading in dict.fromkeys(docs[int(n) - 1].metadata.get("heading") or "" for n in cited(a, passages)):
+        title = _plain(heading).split()
+        if not asked or not all(any(t[:len(w[:7])] == w[:7] for t in title) for w in asked): continue
+        given = {re.sub(r"[^\d.]", "", p).removesuffix(".00") for i in a.fee + [a.answer] for p in _PRICE.findall(i)}
+        for line in (l for d in docs if d.metadata.get("heading") == heading for l in d.page_content.split("\n")):
+            new = {re.sub(r"[^\d.]", "", p).removesuffix(".00") for p in _PRICE.findall(line)} - given
+            if new and len(line) <= 140 and len(a.fee) < 8:
+                a.fee.append(re.sub(r"^\s*(?:[•\-*]|(?:Section|Sec\.?) *\w+\. *[^.\d]{3,30}\.)\s*", "", line, flags=re.I).strip()); given |= new
+
+
+_ASKING = set("paano pano kumuha makakuha kukuha mag-apply apply magapply need needed what where when does much magkano requirements requirement kailangan kelangan para sana gusto want have should bring dalhin dadalhin process steps hakbang file with from your there this that".split())
+
+
+_RULE = re.compile(r"violat|penalt|suspend|suspinde|\bstop (?:giving|issuing)\b|\b(?:deny|denied|withhold)\b|punish|sanction|consequence|prohibit|illegal|\b(?:fined|fines|offen[sc]e|obliged|obligat\w+|mandatory|allowed)\b|(?<!what )\bdo (?:i|we) have to\b|\bmust (?:i|we)\b"
+                   r"|what (?:happens|will happen|if)\b|\bif (?:i|we|someone|a person|they) (?:do not|don'?t|did not|didn'?t|ignore|refuse|skip|miss|fail)"
+                   r"|multa|parusa|labag|bawal|obligad|kaso ba|ipinagbabawal|\bmangyayari\b|\b(?:pag|kapag|kung) (?:di|hindi)\b", re.I)
+
+
+def is_rule(q):
+    return bool(_RULE.search(q))
+
+
 SYSTEM = """You are a friendly barangay assistant. Answer from the numbered passages below and nothing else. Each passage starts with [document > section].
 
 How to answer
@@ -41,10 +133,19 @@ Language and tone
 
 Passages:
 {context}"""
+RULES = """
+This question is about a rule, duty, violation or penalty
+- First read all the passages of that document and copy the line that prints the penalty into `penalty`.
+- `answer`: say yes or no when the question asks that, then state that penalty: what is imposed, on whom and for how long. When there are several amounts, give each one. General harm, reasons and aims are not the answer.
+- `details`: the other facts the person needs: what they are obliged to do, when the penalty applies, who else it covers, exceptions. One short fact each, at most 3, only what is printed. Leave out aims, reasons, general harm, and who approved the rule or when. Often one or none is enough.
+- Say legal text in plain, everyday words. Do not copy long clauses.
+- If no penalty is printed, say that the documents do not state one.
+"""
+SYSTEM_RULE = SYSTEM.replace("\nBeing correct", RULES + "\nBeing correct", 1)
 
 LABELS = {
-    "tl": {"who": "Sino ang puwede", "requirements": "Mga kailangan", "steps": "Mga hakbang", "fee": "Bayad", "time": "Gaano katagal", "where": "Saan / sino", "topics": "Mga puwede kong ipaliwanag"},
-    "en": {"who": "Who can apply", "requirements": "Requirements", "steps": "Steps", "fee": "Fee", "time": "How long", "where": "Where / who", "topics": "I can help with"},
+    "tl": {"details": "Dapat malaman", "who": "Sino ang puwede", "requirements": "Mga kailangan", "steps": "Mga hakbang", "fee": "Bayad", "time": "Gaano katagal", "where": "Saan / sino", "topics": "Mga puwede kong ipaliwanag"},
+    "en": {"details": "Good to know", "who": "Who can apply", "requirements": "Requirements", "steps": "Steps", "fee": "Fee", "time": "How long", "where": "Where / who", "topics": "I can help with"},
 }
 CONFIRM = {"tl": "Para makasigurado, magtanong po sa Barangay Hall.", "en": "To be sure, please check with the Barangay Hall."}
 FALLBACK = {"tl": "Pasensya na po, hindi ko makumpirma ito ngayon. Mas mabuting magtanong sa Barangay Hall.",
@@ -69,7 +170,7 @@ def _tagalogize(t):
 _WORDNUM = {w: str(n) for n, ws in enumerate(["zero", "one isa isang", "two dalawa dalawang", "three tatlo tatlong", "four apat", "five lima limang", "six anim",
             "seven pito pitong", "eight walo walong", "nine siyam", "ten sampu sampung"]) for w in ws.split()}
 _WORDNUM.update(first="1", second="2", third="3", fourth="4", una="1", unang="1", ikalawa="2", ikalawang="2", pangalawa="2", pangalawang="2", ikatlo="3", ikatlong="3", pangatlo="3", pangatlong="3", half="50", kalahati="50")
-_LISTS = ("who", "requirements", "steps", "fee", "time", "where")
+_LISTS = ("details", "who", "requirements", "steps", "fee", "time", "where")
 
 
 def _numbers(text):
@@ -88,7 +189,7 @@ def _known(context):
 
 def ungrounded(a, context):
     """Numbers in the answer that are not in the passages or the question: a made-up fee, date or phone number."""
-    text = " ".join([a.answer] + [re.sub(r"^\s*\d+[.)]\s*", "", i) for k in _LISTS for i in getattr(a, k)])
+    text = " ".join([a.answer] + [re.sub(r"^\s*\d+[.)]\s*", "", i) for k in _LISTS for i in getattr(a, k, [])])
     wrong = _numbers(text) - _known(context)
     if wrong:  # simple arithmetic on printed amounts is fine: half price, or a total of numbers the answer or the question states
         num = lambda ns: [float(n) for n in ns if re.fullmatch(r"\d+(?:\.\d+)?", n)]
@@ -106,7 +207,7 @@ def drop_ungrounded(a, wrong):
     if bad(a.answer):
         return None
     for k in _LISTS:
-        setattr(a, k, [i for i in getattr(a, k) if not bad(i)])
+        if getattr(a, k, []): setattr(a, k, [i for i in getattr(a, k) if not bad(i)])
     a.confirm = True
     return a
 
@@ -127,7 +228,7 @@ def _clean(t):
 
 
 def has_facts(a):
-    return any(getattr(a, k) for k in _LISTS)
+    return any(getattr(a, k, []) for k in _LISTS if k != "details")
 
 
 _DECLINE = re.compile(r"can only (?:help|assist)|maaari lamang|lamang (?:po )?ako|lang (?:po )?ako"
@@ -137,19 +238,21 @@ _DECLINE = re.compile(r"can only (?:help|assist)|maaari lamang|lamang (?:po )?ak
 
 def declines(a):
     """The documents do not have it, or it is off topic."""
-    return not has_facts(a) and (a.confirm or bool(_DECLINE.search(a.answer)))
+    return not has_facts(a) and not getattr(a, "details", []) and (a.confirm or bool(_DECLINE.search(a.answer)))
 
 
 def cited(a, passages):
     """Numbers of the passages the model used. If it named none, the one that shares the most specific words with the answer."""
     ids = [n for s in a.sources for n in re.findall(r"\d+", str(s)) if n in passages]
-    if not ids:
-        words = set(re.findall(r"[a-zñ]{4,}|\d[\d,.:]*\d|\d", " ".join([a.answer] + [i for k in _LISTS for i in getattr(a, k)]).lower()))
+    if not ids or isinstance(a, Full):
+        words = set(re.findall(r"[a-zñ]{4,}|\d[\d,.:]*\d|\d", " ".join([a.answer] + [i for k in _LISTS for i in getattr(a, k, [])]).lower()))
         low = {n: t.lower() for n, (_, t) in passages.items()}
         df = {w: sum(w in t for t in low.values()) for w in words}
         score = {n: sum(1 / df[w] for w in words if w in t) for n, t in low.items()}
         top = max(score, key=score.get, default=None)
-        ids = [top] if top and score[top] >= 1 else []
+        if ids:  # a rule often has the same words as a service (summons, hearing), and the model then named the wrong document
+            ids = [n for n in ids if score[n] >= 0.5 * score[top]] or [top]
+        else: ids = [top] if top and score[top] >= 1 else []
     return list(dict.fromkeys(ids))
 
 
@@ -162,15 +265,34 @@ def _cite(a, passages):
     return "; ".join(f"{f} " + ", ".join(f"p.{p}" for p in sorted(ps)) for f, ps in files.items())
 
 
+_AIM = re.compile(r"\b(?:is|are|was) (?:meant |intended |made |issued )?to (?:encourage|promote|ensure|preserve)|\baims? to\b|\bpurpose\b|\b(?:resolution|ordinance|measure|resolusyon|ordinansa) (?:was|ay)\b|\bpara hikayatin|\bnaglalayon|\blayunin", re.I)
+
+
+def _calm(t):
+    """'ONE(1) YEAR' -> 'one (1) year': legal capitals are hard to read."""
+    t = re.sub(r"\b([A-Z]{3,}) ?\((\d+)\) ([A-Z]{3,})\b", lambda m: f"{m[1].lower()} ({m[2]}) {m[3].lower()}", t)
+    return re.sub(r"(?<![A-Z.] )\b[A-Z]{7,}\b(?! [A-Z])", lambda m: m[0].lower(), t)
+
+
+def _new_facts(a):
+    """Details that add something: not what the reply already says, and not each other."""
+    told, out = set(_plain(a.answer).split()), []
+    for item in a.details:
+        words = {w for w in _plain(item).split() if len(w) > 3 or w.isdigit()}
+        if words and len(item) <= 180 and not _AIM.search(item) and len(words & told) < 0.75 * len(words): out.append(item); told |= words
+    return out[:3]
+
+
 def render(a: Answer, lang: str, passages=None) -> str:
     """passages: {"1": ("file.pdf p.2", text), ...}"""
     L = LABELS[lang]
     names = {t.lower(): t for _, text in (passages or {}).values() if (t := re.sub(r"^(?:section|article|sec\.?)\s*\w+[.:]?\s*[-–]?\s*", "", text, flags=re.I))} if a.topics else {}
     fix = _tagalogize if lang == "tl" else (lambda x: x)
     a.answer = _clean(a.answer)
+    if isinstance(a, Full): a.answer, a.details = _calm(a.answer), [_calm(i) for i in _new_facts(a)]
     out = [_bold(a.answer)]
     for key in ("topics",) + _LISTS:
-        items = [_TAG.sub("", i).strip() for i in getattr(a, key) if i and i.strip()]
+        items = [_TAG.sub("", i).strip() for i in getattr(a, key, []) if i and i.strip()]
         if not items:
             continue
         out += ["", f"**{L[key]}:**"]
@@ -190,10 +312,45 @@ def render(a: Answer, lang: str, passages=None) -> str:
     return "\n".join(out)
 
 
+class Next(BaseModel):
+    question: str = Field(description="A short question the person may ask next, complete on its own, in the user's language.")
+    proof: str = Field(description="The exact words of one passage that answer it, copied, at most 15 words.")
+
+
+class Nexts(BaseModel):
+    questions: List[Next] = Field(default_factory=list, description="At most 4.")
+
+
+ASK_NEXT = """Now suggest up to 4 different questions this person would most likely ask next. Stay with what happened to this person: what they must do, bring or pay, who it applies to, how long, where to go. The copied words must answer the question by themselves; if they only touch on it, leave the question out. Use the everyday words of the person, not legal words like "condition" or "parties". Do not move on to another service only because it is in the passages.
+Each must be fully answered by the passages above, and must not ask what your reply already said. Name the subject in each question, so it can be understood alone. At most 12 words. Skip questions about the purpose of a document, its date, or who wrote, proposed or signed it. For each, copy the exact words that answer it. If there are none, return an empty list. {lang}"""
+
+
+def _plain(t):
+    return " ".join(re.findall(r"[a-zñ0-9]+", t.lower()))
+
+
+def useful_next(found, asked, said, context, limit=3):
+    """[(question, the words that answer it)]: only questions whose answer is really printed in the passages and was not given yet."""
+    text, told, out = _plain(context), set(_plain(said).split()), []
+    seen = [set(_plain(asked).split())]
+    sanctioned = bool(re.search(_SANCTION.pattern + r"|suspin", said, re.I))
+    for item in found:
+        q = re.sub(r"^[^:?]{3,40}:\s*", "", item.question.strip())  # "Court rental: How much is it?"
+        proof, words = _plain(item.proof), set(_plain(q).split())
+        if re.fullmatch(r"(?:\d+ (?:and |at )?)+(?:minutes?|minuto)", proof): continue  # "5 3 and 5 minutes" helps nobody by itself
+        if sanctioned and is_rule(q): continue  # "what happens if ..." again, when the reply just said it
+        if len(proof) < 8 or proof not in text or not 8 < len(q) <= 110 or not q.endswith("?"): continue
+        fresh = [w for w in proof.split() if len(w) > 3 or w.isdigit()]
+        if not fresh or sum(w in told for w in fresh) > 0.7 * len(fresh): continue  # the reply already said it
+        if any(len(words & old) >= 0.7 * min(len(words), len(old)) for old in seen if old): continue
+        seen.append(words); out.append((q, item.proof))
+    return out[:limit]
+
+
 _LOOP = re.compile(r"(\S+)(?:\s+\1){5,}")
 
 
 def looks_broken(a: Answer) -> bool:
     """Small models sometimes get stuck repeating a token or ramble on. Treat that as a failed answer and retry."""
-    texts = [a.answer] + a.who + a.requirements + a.steps + a.fee + a.time + a.where
+    texts = [a.answer] + getattr(a, "details", []) + a.who + a.requirements + a.steps + a.fee + a.time + a.where
     return (not a.answer.strip()) or any(len(t) > 500 or _LOOP.search(t) for t in texts)
