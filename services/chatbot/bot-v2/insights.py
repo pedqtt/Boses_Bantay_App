@@ -156,6 +156,17 @@ def _write(rows):
     os.replace(tmp, PATH)
 
 
+def rate(row_id, value, reason=None):
+    """Marks the logged question, which is still waiting here or already in the database. No name goes with it."""
+    with _sending:  # so it is not sent between the two
+        with _lock:
+            rows = _read(); own = [r for r in rows if r["id"] == row_id and r.get("src") in (None, "resident")]
+            if own:
+                for r in own: r.update(fb=value, why=reason)
+                _write(rows)
+        if not own: supa.rate_question(row_id, value, reason)
+
+
 def prune():
     with _lock:
         if os.path.isfile(PATH): _write(_read())

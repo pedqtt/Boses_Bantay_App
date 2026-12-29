@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 
 URL = 'http://127.0.0.1:8765'
 TIMEOUT = 150  # the app itself gives up after 180 seconds
-KEEP_SECONDS, KEEP_CHATS, KEEP_MESSAGES = 1800, 128, 6
+KEEP_SECONDS, KEEP_CHATS, KEEP_MESSAGES = 1800, 128, 20  # 20 = the last 10 questions and their answers
 
 
 class BotUnavailable(Exception):
@@ -75,7 +75,8 @@ class BotClient:
         self.remember(key, question, text)
         tagalog = body.get('language') == 'tl'
         about = body.get('about') if isinstance(body.get('about'), dict) else None
-        return {**({'about': about} if about else {}), 'answer': text, 'status': 'answer', 'retryable': False, 'language': 'tagalog' if tagalog else 'english',
+        rate = body.get('id') if isinstance(body.get('id'), str) else ''
+        return {**({'about': about} if about else {}), **({'rate_id': rate} if rate else {}), 'answer': text, 'status': 'answer', 'retryable': False, 'language': 'tagalog' if tagalog else 'english',
                 'current_step': 'answer', 'suggestions': [],
                 'sources': [{'id': number, 'documentTitle': str(s.get('document', '')), 'section': ('pahina ' if tagalog else 'page ') + str(s.get('page', '')),
                              'excerpt': re.sub(r'^\[[^\]\n]*\]\s*', '', str(s.get('excerpt', '')))} for number, s in enumerate(body.get('sources') or [], 1)]}
@@ -85,6 +86,10 @@ class BotClient:
         answers = [{**item, 'question': redact_personal_text(item['question'])} for item in answers]
         found = self._post('/api/resident/corrections', {'answers': answers}, 15)
         return found if isinstance(found, list) else []
+
+    def rate(self, row_id, not_helpful, helpful=False, reason=None):
+        """A resident's Like or Dislike, passed on without their sign-in."""
+        self._post('/api/resident/rate', {'id': row_id, 'not_helpful': not_helpful, 'helpful': helpful, 'reason': reason}, 20)
 
     def ready(self, key, question, token=''):
         """Can the bot answer this without the line? True for a call for help and for an answer it already has. An older bot does not know this."""

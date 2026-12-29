@@ -38,6 +38,11 @@ def _once(name, work):
         with _lock: _busy.pop(name, None)
 
 
+def forget():
+    """After a guide note changed: kept answers were made without it."""
+    with _lock: _answers.clear()
+
+
 def answer(question, tagalog):
     """The answer the bot already has for this question from the documents of now, or None."""
     k = key(question, tagalog)

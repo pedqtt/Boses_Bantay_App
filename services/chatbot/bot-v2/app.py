@@ -2,13 +2,14 @@
 
 /api/resident/*  questions from the mobile app, sent by the Chatbot API after it has checked the resident's sign-in
 the rest         the Barangay Bot page of the Web Admin; every call needs a signed-in officer with the right role"""
-import os, threading, warnings
+import os, re, threading, warnings
 warnings.filterwarnings("ignore")
 from fastapi import FastAPI, UploadFile, File, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 import time
-import answer, config, chat, fixes, ingest, known, supa, insights, urgent, suggest
+import answer, config, chat, fixes, followup, groups, ingest, known, similar, supa, insights, urgent, suggest
+import messages, updates
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 # The same roles as src/config/permissions.js (knowledgeBase) in the Web Admin.
@@ -47,7 +48,8 @@ def chain(full):
         return chains[full]
 
 suggest.setup(lambda: chain(True))
-def refresh(): chains.clear()  # a document changed: read the library again
+def refresh():  # a document changed: read the library and the dates behind staff answers again
+    chains.clear(); fixes._seen["at"] = 0
 
 class Q(BaseModel):
     question: str
@@ -55,27 +57,37 @@ class Q(BaseModel):
 
 
 @app.get("/api/config")
-def conf(): return {"max_turns": config.MAX_TURNS}
+def conf(): return {"max_turns": config.MAX_TURNS, "stop": True}
 
-REMINDER = {"en": "Please confirm the amount at the Barangay Hall before you pay.", "tl": "Kumpirmahin po muna ang halaga sa Barangay Hall bago magbayad."}
+NOT_FOUND, REMINDER = messages.NOT_IN_DOCUMENTS, messages.REMINDER
+# An answer about requirements, steps, time or a schedule (the labels of a full answer, or the same words in a short one).
+_PROCESS = re.compile(r"\b(?:requirements?|steps?|schedules?|hours?|open(?:s|ing)?|days?|minutes?|process|procedure|mga kailangan|mga hakbang|gaano katagal|iskedyul|oras|bukas|minuto|araw|kailangan|proseso)\b", re.I)
+# The answer itself already sends the person to the Barangay Hall.
+_SENDS = re.compile(r"\b(?:ask|check|inquire|visit|contact|confirm|go)\b[^.\n]{0,30}Barangay Hall|\b(?:magtanong|kumpirmahin|tumawag|pumunta|bumisita)\b[^.\n]{0,30}Barangay Hall", re.I)
 
-def remind(text, lang):
-    """Every answer with an amount asks the person to confirm it before paying, once, above the source. It takes the place of the general "please check" line."""
-    if not insights.fees_in(text): return text
+def remind(text, lang, small=False):
+    """An answer about a fee, requirements, steps, time or a schedule ends with one line asking the person to confirm it at the Barangay Hall, as the documents may be incomplete or old. It takes the place of the general "please check" line. Greetings, answers that give no information and answers that already send the person to the Hall are left alone."""
     body, mark, source = text.partition("\n\nSource: ")
-    return f"{body.replace(answer.CONFIRM[lang], '').rstrip()}\n\n{REMINDER[lang]}{mark}{source}"
+    for old in (answer.CONFIRM["tl"], answer.CONFIRM["en"], *messages.OLD_CHECK_LINES, REMINDER["tl"], REMINDER["en"]): body = body.replace(old, "")
+    body = body.rstrip()
+    if small or not body or answer._DECLINE.search(body) or _SENDS.search(body) or any(body.startswith(x) for x in (*answer.NOT_STATED.values(), *answer.FALLBACK.values(), *fixes.HELD.values(), *NOT_FOUND.values())): return text
+    if not (insights.fees_in(body) or _PROCESS.search(body)): return text
+    return f"{body}\n\n{REMINDER[lang]}{mark}{source}"
 
 # The model sometimes calls a barangay service "not about the barangay" only because no document mentions it.
-NOT_FOUND = {"en": "I could not find this in the barangay documents. Please ask at the Barangay Hall.", "tl": "Wala pa po ito sa mga dokumento ng barangay. Magtanong po sa Barangay Hall."}
 
 def said_before(history):
     return next((m["content"] for m in reversed(history) if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str)), "")
 
 def logged(q, source, run, history):
     """Answers the question, writes it to the question log, but first looks for somebody who may need help now: they get the emergency contacts and nothing else."""
-    began, small, resident = time.time(), chat.is_smalltalk(q.question), source == "resident"
-    ready = None if small else known.answer(q.question, chat.is_tagalog(q.question)) if not (q.history and chat.needs_rewrite(q.question)) else suggest.ready(q.question)
-    if not q.history and not small and not ready and not urgent.by_rules(q.question):
+    began, resident = time.time(), source == "resident"
+    calm = urgent.without_urgent(history)
+    answers_bot = followup.read(q.question, calm)  # "yes please", "steps lang", "hindi na po": about what the bot itself just asked
+    if answers_bot and calm[-1:] != list(history)[-1:]: calm = []  # the bot just gave emergency contacts, so a "yes" is not about an older offer
+    small = not answers_bot and chat.is_smalltalk(q.question)
+    ready = None if small or answers_bot else known.answer(q.question, chat.is_tagalog(q.question)) if not (q.history and chat.needs_rewrite(q.question)) else suggest.ready(q.question)
+    if not q.history and not small and not answers_bot and not ready and not urgent.by_rules(q.question):
         try: chain(resident).start(q.question)  # search while the check below runs
         except Exception: pass  # only saves time: the search then runs as usual
     danger = known.danger(q.question, said_before(q.history))
@@ -85,9 +97,11 @@ def logged(q, source, run, history):
         return ({"text": text, "language": lang, "sources": []} if resident else text), row_id
     private = not danger["sure"]  # the model could not check it, so the words are not kept
     # A known answer belongs to a question that stands on its own. Any other one is made complete from the chat first.
-    asked = {"question": q.question, "tagalog": chat.is_tagalog(q.question)} if ready else chat.in_context(q.question, urgent.without_urgent(history))
+    asked = {"question": q.question, "tagalog": chat.is_tagalog(q.question)} if ready else chat.in_context(q.question, calm)
     held = False
     lang = "tl" if asked["tagalog"] else "en"
+    if asked.get("say"):  # a plain yes or no: a short line, without the documents
+        return ({"text": asked["say"], "language": lang, "sources": []} if resident else asked["say"]), insights.record(q.question, asked["say"], (time.time() - began) * 1000, source, smalltalk=True, typed=q.question, private=private)
     reply = lambda text, sources=(): {"text": text, "language": lang, "sources": list(sources)} if resident else text
     try:
         # An answer that staff wrote comes first. While an answer is being fixed, residents are sent to the Barangay Hall; staff still see what the bot says.
@@ -110,7 +124,7 @@ def logged(q, source, run, history):
     if row_id and not small and not held and not right:
         answered[row_id] = (asked["question"], text, asked["tagalog"])
         while len(answered) > 40: answered.pop(next(iter(answered)))
-    shown = text if held else remind(text, lang)  # the log keeps the answer itself, so equal answers stay equal
+    shown = text if held else remind(text, lang, small)  # the log keeps the answer itself, so equal answers stay equal
     if shown != text: out, text = ({**out, "text": shown} if isinstance(out, dict) else shown), shown
     fees = insights.fees_in(text) if resident and not held else []
     # The phone keeps this for answers with a fee, so it can ask later whether the answer was corrected. The question is the full one, also for a follow-up.
@@ -121,7 +135,7 @@ def logged(q, source, run, history):
 def ask(q: Q, request: Request):
     allow(request, "read")
     if len(q.history) // 2 >= config.MAX_TURNS:
-        return PlainTextResponse("This chat is full. Please start a new chat to continue.")
+        return PlainTextResponse(messages.CHAT_FULL["tl" if chat.is_tagalog(q.question) else "en"])
     with suggest.asking(): text, row_id = logged(q, "admin", lambda asked: chain(False).invoke(asked), q.history)
     return PlainTextResponse(text, headers={"X-Question-Id": row_id or ""})
 
@@ -142,6 +156,36 @@ def starters(sent: Asked, request: Request):
     """Examples for "Test the bot", and which of these questions people asked get a real answer now."""
     allow(request, "read")
     return suggest.examples(asked=[q for q in sent.asked if 5 <= len(q) <= 300])
+
+@app.get("/api/topics")
+def topics(request: Request, tests: bool = False):
+    """What residents ask, grouped by meaning under topics from the documents."""
+    allow(request, "read")
+    with suggest.asking(): return groups.current(tests)
+
+@app.get("/api/drafts")
+def drafts(request: Request):
+    """Answers staff may publish, written from the approved documents."""
+    allow(request, "read")
+    return suggest.drafts()
+
+class Text(BaseModel):
+    question: str = Field(min_length=3, max_length=300)
+    answer: str = Field(default="", max_length=2000)
+
+@app.post("/api/drafts/dismiss")
+def dismiss_draft(sent: Text, request: Request):
+    allow(request, "read")
+    suggest.dismiss(sent.question)
+    return {"ok": True}
+
+@app.post("/api/tagalog")
+def tagalog_version(sent: Text, request: Request):
+    allow(request, "read")
+    with suggest.asking():
+        found = suggest.tagalog(sent.question, sent.answer)
+    if not found: raise Refused(422, "The bot could not write a Tagalog version from the documents. Please write it yourself.")
+    return found
 
 def shown():
     found = supa.statuses()
@@ -182,6 +226,160 @@ def delete(name: str, request: Request):
     refresh()
     return shown()
 
+class Version(BaseModel):
+    version: int = Field(ge=1)
+
+@app.post("/api/docs/{name}/use")
+def use_version(name: str, sent: Version, request: Request):
+    """Chooses which version of a document residents are answered from. The same officers who approve."""
+    allow(request, "approve")
+    if not supa.use(name, sent.version): raise Refused(404, "That version was not found.")
+    refresh()
+    return shown()
+
+@app.get("/api/knowledge")
+def knowledge(request: Request):
+    """{file name: versions}, read from the passages the bot itself searches now. The page compares this with the version chosen."""
+    allow(request, "read")
+    refresh()
+    used = {}
+    try:
+        for part in chain(True).pool(): used.setdefault(part.metadata.get("source"), set()).add(part.metadata.get("version"))
+    except chat.NothingApproved: pass
+    return {name: sorted(v for v in versions if v) for name, versions in used.items()}
+
+@app.post("/api/docs/{name}/stop")
+def stop_document(name: str, request: Request):
+    """Residents are no longer answered from this document. The same officers who approve."""
+    allow(request, "approve")
+    if not supa.stop(name): raise Refused(404, "This document is not in use.")
+    refresh()
+    return shown()
+
+class Trial(BaseModel):
+    question: str = Field(min_length=3, max_length=300)
+    name: str = Field(max_length=200)
+    version: int = Field(ge=1)
+
+@app.post("/api/try")
+def try_version(sent: Trial, request: Request):
+    """Asks a question as if this version of a document were in use. For staff only: residents see nothing, and nothing is logged or kept."""
+    allow(request, "read")
+    with suggest.asking():
+        store = chat.trial_store(sent.name, sent.version)
+        if not store: raise Refused(404, "That version was not found.")
+        try: out = chat.build(full=True, store=store).invoke({"question": sent.question, "tagalog": chat.is_tagalog(sent.question)})
+        except chat.NothingApproved: raise Refused(409, "The library has no approved documents yet.")
+    return {"text": out["text"], "documents": [s.get("document") for s in out.get("sources") or []]}
+
+class Similar(BaseModel):
+    question: str = Field(min_length=1, max_length=similar.LONGEST)
+    others: list[str] = Field(default=[], max_length=similar.MOST_OTHERS)
+
+@app.post("/api/similar")
+def similar_questions(sent: Similar, request: Request):
+    """Which of these questions ask the same thing as this one? By meaning, so the wording, the language and capitals do not matter. For staff only; nothing is stored."""
+    allow(request, "read")
+    with suggest.asking(): return similar.same_meaning(sent.question, [o[:similar.LONGEST] for o in sent.others])
+
+class Draft(BaseModel):
+    question: str = Field(min_length=3, max_length=300)
+    typed: str = Field(default="", max_length=300)  # nothing typed: only find the line
+    name: str = Field(default="", max_length=200)
+    line: str = Field(default="", max_length=1200)
+
+class Wording(BaseModel):
+    text: str = Field(min_length=3, max_length=1200)
+    before: str = Field(default="", max_length=1200)
+
+class Line(BaseModel):
+    name: str = Field(max_length=200)
+    old: str = Field(min_length=3, max_length=1200)
+    new: str = Field(min_length=3, max_length=1500)
+    question: str = Field(min_length=3, max_length=300)
+
+class Update(Line):
+    typed: str = Field(default="", max_length=300)
+    tested: list = Field(default=[], max_length=8)
+
+class Comment(BaseModel):
+    comment: str = Field(min_length=1, max_length=300)
+
+def officer(request, action):
+    allow(request, action)
+    return supa.who(token_of(request))
+
+def step(work):
+    """Runs one step of an update, with plain words when it cannot be done."""
+    try: return work()
+    except updates.Stale: raise Refused(409, "The document or this update changed since. Please open it again.")
+
+def history():
+    events = supa.events()
+    if events is None: raise Refused(503, "Updating a line is not turned on yet. The database needs one new table.")
+    return updates.listed(events)
+
+@app.get("/api/kept")
+def kept_answers(request: Request):
+    """Written answers that are still used although their document changed, as only lines about something else did."""
+    allow(request, "read")
+    return [f["id"] for f in fixes.current(0) if f.get("kept")]
+
+@app.get("/api/updates")
+def list_updates(request: Request):
+    allow(request, "read")
+    return history()
+
+@app.post("/api/updates/draft")
+def draft_line(sent: Draft, request: Request):
+    allow(request, "read")
+    with suggest.asking(): return step(lambda: updates.draft(sent.question, sent.typed, sent.name or None, sent.line or None))
+
+@app.post("/api/updates/polish")
+def polish_line(sent: Wording, request: Request):
+    """What an officer typed, written properly. Nothing is stored."""
+    allow(request, "read")
+    with suggest.asking(): return step(lambda: {"text": updates.polish(sent.text, sent.before)})
+
+@app.post("/api/updates/test")
+def test_line(sent: Line, request: Request):
+    """The bot is tried with the new line in memory. Residents are answered as before."""
+    allow(request, "read")
+    with suggest.asking(): return step(lambda: updates.test(sent.name, sent.old, sent.new, sent.question))
+
+@app.post("/api/updates")
+def send_update(sent: Update, request: Request):
+    by = officer(request, "read"); history()
+    step(lambda: updates.send(by, sent.name, sent.old, sent.new, sent.question, sent.typed, sent.tested))
+    return history()
+
+@app.post("/api/updates/{update_id}/approve")
+def approve_update(update_id: str, request: Request):
+    by = officer(request, "approve")
+    with adding: step(lambda: updates.approve(by, update_id))
+    refresh()
+    return history()
+
+@app.post("/api/updates/{update_id}/return")
+def return_update(update_id: str, sent: Comment, request: Request):
+    by = officer(request, "approve")
+    step(lambda: updates.send_back(by, update_id, sent.comment))
+    return history()
+
+@app.post("/api/updates/{update_id}/restore")
+def restore_update(update_id: str, request: Request):
+    by = officer(request, "approve")
+    with adding: step(lambda: updates.restore(by, update_id))
+    refresh()
+    return history()
+
+@app.post("/api/updates/{update_id}/close")
+def close_update(update_id: str, request: Request):
+    by = officer(request, "read")
+    step(lambda: updates.close(by, update_id))
+    return history()
+
+
 @app.post("/api/docs/{name}/approve")
 def approve(name: str, request: Request):
     allow(request, "approve")
@@ -201,16 +399,29 @@ def after_fix(q: Q, request: Request):
 def resident_chat(q: Q, request: Request):
     supa.person.set(token_of(request))
     try:
-        with suggest.asking(): return logged(q, "resident", lambda asked: chain(True).invoke(asked), q.history[-6:])[0]
+        with suggest.asking(): out, row_id = logged(q, "resident", lambda asked: chain(True).invoke(asked), q.history[-2 * chat.FOLLOW_UP_TURNS:])
+        return {**out, "id": row_id} if row_id else out  # the id lets the app say "not helpful" about this answer
     except chat.NothingApproved: raise Refused(503, "No approved documents can be read.")
+
+class Mark(BaseModel):
+    id: str = Field(pattern="^[0-9a-f]{12}$")
+    not_helpful: bool = True
+    helpful: bool = False
+    reason: str | None = Field(default=None, pattern="^(wrong|incomplete|off_topic|unclear|outdated|tagalog|other)$")
+
+@app.post("/api/resident/rate")
+def resident_rate(mark: Mark, request: Request):
+    value = "down" if mark.not_helpful else "up" if mark.helpful else None
+    insights.rate(mark.id, value, mark.reason if value == "down" else None)
+    return {"ok": True}
 
 @app.post("/api/resident/ready")
 def resident_ready(q: Q, request: Request):
     """For a question in line: can it be answered without waiting? True for a call for help and for an answer that is already known. Nothing is written down."""
     supa.person.set(token_of(request))
     with suggest.asking():
-        if known.danger(q.question, said_before(q.history[-6:]))["kind"]: return {"ready": True}
-        if chat.is_smalltalk(q.question) or (q.history and chat.needs_rewrite(q.question)): return {"ready": False}
+        if known.danger(q.question, said_before(q.history[-2 * chat.FOLLOW_UP_TURNS:]))["kind"]: return {"ready": True}
+        if chat.is_smalltalk(q.question) or followup.read(q.question, q.history) or (q.history and chat.needs_rewrite(q.question)): return {"ready": False}
         return {"ready": bool(fixes.written(q.question) or fixes.on_hold(q.question) or known.answer(q.question, chat.is_tagalog(q.question)))}
 
 class Received(BaseModel):
@@ -245,5 +456,6 @@ def warm():
 
 if __name__ == "__main__":
     insights.start()
+    groups.keep()
     threading.Thread(target=warm, daemon=True).start()
     import uvicorn; uvicorn.run(app, host="127.0.0.1", port=8765, access_log=False)

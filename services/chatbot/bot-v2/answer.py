@@ -1,5 +1,6 @@
 """The model fills in facts; THIS file lays them out. That way the look (labels, bold amounts, bullets, numbered steps,
 Source line) is the same for every model, and a field the model leaves empty simply does not appear."""
+import messages
 import re
 from difflib import get_close_matches
 from typing import List
@@ -16,6 +17,7 @@ class Answer(BaseModel):
     where: List[str] = Field(default_factory=list, description="Office, place or person that handles it, as named in the context.")
     topics: List[str] = Field(default_factory=list, description="ONLY when asked what services or topics are available: the short name of each. Otherwise empty.")
     sources: List[str] = Field(default_factory=list, description="Numbers of the passages the answer came from, for example 2.")
+    more: List[str] = Field(default_factory=list, description="Only when told that the person asks about one thing: which of requirements, steps, fee, time, who, where the passages also state for this service. Otherwise empty.")
     confirm: bool = Field(default=False, description="True ONLY when the context lacks part of what was asked.")
 
 
@@ -65,8 +67,7 @@ def basis_of(a, texts):
     return line if words and len(words & set(_plain(a.answer).split())) >= 0.35 * len(words) else ""
 
 
-NOT_DECIDED = {"en": "The document gives this only as a reason, not in the part that was decided. Please confirm with the Barangay Hall if it is being applied.",
-               "tl": "Nakasaad lang ito bilang dahilan sa dokumento, hindi sa bahaging pinagpasyahan. Kumpirmahin po sa Barangay Hall kung ipinapatupad ito."}
+NOT_DECIDED = messages.NOT_DECIDED
 
 
 def only_a_reason(basis, texts):
@@ -115,7 +116,7 @@ SYSTEM = """You are a friendly barangay assistant. Answer from the numbered pass
 
 How to answer
 - First find the passages about exactly what was asked: the right service, place, person, age, or case. Ignore the others, even if they look similar. Never mix two services or two documents. If two documents give different answers for the same thing, give both and name each document.
-- `answer`: the direct reply first, in 1-3 short sentences. Include the condition that applies to this person (resident or not, senior, first or second offense, on behalf of someone else, late), and any exception the passage gives for it.
+- `answer`: the direct reply first, in 1-3 short sentences. Include the condition that applies to this person (resident or not, senior, first or second offense, on behalf of someone else, late), and any exception the passage gives for it. Only use a condition the passage prints for that very item: a line that names no case applies to everyone, so never split it into residents and non-residents, and never call one case "not stated" when the line names no case.
 - One-fact question (a fee, name, date, number): put it in `answer` and leave the lists empty.
 - "How do I / what do I need / do I need / can I" question about a service: also fill every list the passages support: who, requirements, steps, fee, time, where. Do not leave out the fee. Requirements and steps go in their lists, not in `answer`.
 - "What services / topics do you have" question: one friendly sentence in `answer` without the names, and every service in `topics`, without section numbers. Skip introductions, definitions, penalties and legal clauses.
@@ -128,7 +129,8 @@ Being correct
 - `sources`: the numbers of the passages you used. Never write passage numbers or [document > section] in the other fields.
 
 Language and tone
-- Use the language of the question. In Tagalog use short, everyday words, with common English terms as people really say them (requirements, clearance, fee, valid ID). At most one "po". Keep official names, form names and document names as printed.
+- Use the language of the question, in every field, including a reply that something is not stated. In Tagalog use short, everyday words, with common English terms as people really say them (requirements, clearance, fee, valid ID). At most one "po". Keep official names, form names, ID names and amounts as printed.
+- In Tagalog, write each requirement and each step as a short everyday Tagalog phrase (translate or paraphrase it, never copy an English sentence), and keep names such as the Request Form, Valid ID or Official Receipt as printed. In English, keep the printed wording.
 - Never tell the person they are wrong.
 
 Passages:
@@ -147,9 +149,8 @@ LABELS = {
     "tl": {"details": "Dapat malaman", "who": "Sino ang puwede", "requirements": "Mga kailangan", "steps": "Mga hakbang", "fee": "Bayad", "time": "Gaano katagal", "where": "Saan / sino", "topics": "Mga puwede kong ipaliwanag"},
     "en": {"details": "Good to know", "who": "Who can apply", "requirements": "Requirements", "steps": "Steps", "fee": "Fee", "time": "How long", "where": "Where / who", "topics": "I can help with"},
 }
-CONFIRM = {"tl": "Para makasigurado, magtanong po sa Barangay Hall.", "en": "To be sure, please check with the Barangay Hall."}
-FALLBACK = {"tl": "Pasensya na po, hindi ko makumpirma ito ngayon. Mas mabuting magtanong sa Barangay Hall.",
-            "en": "Sorry, I can't confirm this right now. Please check with the Barangay Hall."}
+CONFIRM = messages.CONFIRM
+FALLBACK = messages.FALLBACK
 _MONEY = re.compile(r"(₱\s?\d[\d,]*(?:\.\d+)?)")
 
 
@@ -159,7 +160,7 @@ def _bold(t):
 
 
 def _tagalogize(t):
-    t = re.sub(r"\band\b", "at", t)
+    t = re.sub(r"(?<=\d) and (?=\d)", " at ", t)  # "5 and 3 minutes"; a sentence is never touched
     t = re.sub(r"\bminutes?\b", "minuto", t)
     t = re.sub(r"\bhours?\b", "oras", t)
     t = re.sub(r"\bper\b", "bawat", t)
@@ -231,14 +232,39 @@ def has_facts(a):
     return any(getattr(a, k, []) for k in _LISTS if k != "details")
 
 
-_DECLINE = re.compile(r"can only (?:help|assist)|maaari lamang|lamang (?:po )?ako|lang (?:po )?ako"
+_DECLINE = re.compile(r"wala po ito sa documents|isn't in our documents|can only (?:help|assist)|maaari lamang|lamang (?:po )?ako|lang (?:po )?ako"
                       r"|\b(?:wala\w*|hindi)\b[^.]{0,40}\b(?:nakasaad|nakalagay|nabanggit|binanggit|nakalista|impormasyon|tinukoy)"
                       r"|\b(?:not|no|don't|doesn't)\b[^.]{0,25}\b(?:mention\w*|stated?|specif\w*|information|say|list(?:ed)?|found)\b", re.I)
 
 
 def declines(a):
     """The documents do not have it, or it is off topic."""
-    return not has_facts(a) and not getattr(a, "details", []) and (a.confirm or bool(_DECLINE.search(a.answer)))
+    # An answer that prints an amount gave a fact: a "not stated" clause beside it is not a refusal of the whole question.
+    return not has_facts(a) and not getattr(a, "details", []) and (a.confirm or (bool(_DECLINE.search(a.answer)) and not _MONEY.search(a.answer)))
+
+
+_CASE = re.compile(r"\b(?:non-?\s?residents?|di-?\s?residente\w*|residents?|residente\w*)\b", re.I)
+
+
+def false_split(a, question, texts):
+    """The printed line that a reply wrongly splits by case. A fee line that names no case (resident or not) applies to everyone,
+    but the model sometimes says "for residents ₱50, for non-residents not stated" because the rows beside it name a case.
+    Returns that line, or "" when the reply is fine: the question names a case itself, or one of the sentence's amounts is on a line that names one."""
+    if _CASE.search(question): return ""
+    lines = [" ".join(l.split()) for t in texts for l in t.split("\n") if _PRICE.search(l)]
+    nums = lambda t: {re.sub(r"[^\d.]", "", p).removesuffix(".00") for p in _PRICE.findall(t)}
+    for sentence in re.split(r"(?<=[.!?])\s+", a.answer):
+        if not _CASE.search(sentence): continue
+        amounts = nums(sentence)
+        if not amounts: continue
+        on = lambda n: [l for l in lines if n in nums(l)]
+        if all(on(n) and not any(_CASE.search(l) for l in on(n)) for n in amounts):
+            return on(sorted(amounts)[0])[0][:200]
+    return ""
+
+
+NO_SPLIT = """
+(The printed line "{line}" names no resident or non-resident case, so it applies to everyone. State it once, without splitting it by case, and do not say that any case is not stated.)"""
 
 
 def cited(a, passages):
@@ -283,13 +309,112 @@ def _new_facts(a):
     return out[:3]
 
 
-def render(a: Answer, lang: str, passages=None) -> str:
-    """passages: {"1": ("file.pdf p.2", text), ...}"""
+# What a question asks about, from its everyday words in Tagalog, Taglish and English. Not tied to any document.
+_ASPECTS = {
+    "fee": r"magkano|how much|bayad|fees?|costs?|price|presyo|rates?|halaga|mahal|gastos|singil",
+    "requirements": r"kailangan|kelangan|requirements?|dala|dalhin|dadalhin|bring|documents?|dokumento|papeles?|needs?|needed|required",
+    "steps": r"paano|pano|how (?:do|can|to|should)|hakbang|steps?|procedure|process|proseso|mag-?apply|apply",
+    "time": r"gaano katagal|how long|katagal|tagal|processing time|kailan|when|anong oras|ano oras|what time|opening hours|bukas",
+    "who": r"sino ang (?:puwede|pwede|maaari)|who (?:can|may|is eligible)|eligible|qualif\w+|puwede ba|pwede ba|maaari ba",
+    "where": r"saan|where|nasaan|lokasyon|location|address",
+}
+_SHOWN_ORDER = ("who", "requirements", "steps", "fee", "time", "where")
+_OFFER, _OFFER_LINE = messages.OFFER, messages.OFFER_LINE
+NOT_STATED = messages.NOT_IN_DOCUMENTS
+
+
+def aspects(question):
+    """The kinds of fact a question asks for: fee, requirements, steps, time, who, where. Empty when it asks for none in particular."""
+    low = question.lower()
+    return [k for k, pat in _ASPECTS.items() if re.search(rf"\b(?:{pat})\b", low)]
+
+
+def narrow(question):
+    """The kinds of fact when the question asks for some of them but not for how to do the whole thing, else []. Then the reply is only that."""
+    found = aspects(question)
+    return [] if not found or "steps" in found else found
+
+
+ASK_ONLY = """
+(The person asks only about {what}. State it in `answer` with the condition that applies to this person. Leave the other lists empty, and name in `more` which of requirements, steps, fee, time, who, where the passages also state for this.)"""
+
+
+ASK_WANTED = """
+(The person asks for exactly these: {what}. Fill these lists with everything the passages state for this one service: {fields}. Leave the other lists empty. `answer` is one short sentence that names the service, without repeating the lists.)"""
+
+
+def ask_wanted(want):
+    return ASK_WANTED.format(what=", ".join(messages.OFFER["en"][k] for k in want), fields=", ".join(want))
+
+
+def only_asked(question):
+    """The note to the model for a question about one kind of fact, or ''."""
+    found = narrow(question)
+    return ASK_ONLY.format(what=" and ".join(found)) if found else ""
+
+
+def _prices(text):
+    return {re.sub(r"[^\d.]", "", p).removesuffix(".00") for p in _PRICE.findall(text)}
+
+
+def _in_titles(item, passages):
+    """Is this item only the name of the barangay or the document, as printed above the passages?"""
+    mine = _plain(item)
+    return bool(mine) and any(mine in _plain(text.split("\n", 1)[0]) for _, text in (passages or {}).values())
+
+
+def shape(a, question, passages, want=(), rest=()):
+    """Cuts the reply down to what was asked: no list that repeats the answer, no place or person that is only the barangay's own name,
+    and for a question about one kind of fact, only that kind plus an offer of the rest."""
+    for k in ("requirements", "steps", "fee", "time", "who"): setattr(a, k, [i for i in getattr(a, k) if not _in_titles(i, passages)])
+    if want:  # the person took the bot's offer: exactly those, and what is still left of the offer
+        for k in _SHOWN_ORDER:
+            if k not in want: setattr(a, k, [])
+        a.more = [k for k in _SHOWN_ORDER if k in rest]
+        return a
+    only = narrow(question)
+    extra = []
+    if only:
+        for k in ("requirements", "steps", "fee", "time", "who"):
+            if k not in only and getattr(a, k, []): extra.append(k)
+        for k in _SHOWN_ORDER:
+            if k not in only: setattr(a, k, [])
+        extra += [m for m in (a.more or []) if m in _OFFER["en"] and m not in only and m not in extra]
+    else:  # the whole thing, or nothing in particular: without the barangay's own name as a place
+        a.where = [i for i in a.where if not _in_titles(i, passages)]
+    told = _prices(a.answer)
+    if told and a.fee:  # a fee line whose amounts the reply already says is a repeat
+        a.fee = [i for i in a.fee if not _prices(i) or not _prices(i) <= told]
+    a.more = [k for k in _SHOWN_ORDER if k in extra][:3]
+    return a
+
+
+def told_in(text):
+    """Kinds of fact that a sentence itself states."""
+    return ["fee"] * bool(_PRICE.search(text)) + ["time"] * bool(re.search(r"\d+ ?(?:minutes?|minuto|hours?|oras|days?|araw)", text, re.I))
+
+
+def joined(kinds, lang):
+    """requirements, steps at processing time"""
+    names = [_OFFER[lang][k] for k in kinds]
+    return ", ".join(names[:-1]) + (" at " if lang == "tl" else " and ") + names[-1] if len(names) > 1 else names[0]
+
+
+def _duration(item):
+    return bool(re.fullmatch(r"[\d\s,.]*(?:(?:and|at|to|-|–)\s*)*[\d\s,.]*\s*(?:minutes?|minuto|hours?|oras|days?|araw|seconds?|segundo)\.?", item.strip(), re.I))
+
+
+_DURATION_LABEL = {"tl": "Tagal ng mga hakbang: ", "en": "Time for the steps: "}
+
+
+def render(a: Answer, lang: str, passages=None, asked="", want=(), rest=()) -> str:
+    """passages: {"1": ("file.pdf p.2", text), ...}; asked: the question, so the reply holds only what it asks for."""
     L = LABELS[lang]
     names = {t.lower(): t for _, text in (passages or {}).values() if (t := re.sub(r"^(?:section|article|sec\.?)\s*\w+[.:]?\s*[-–]?\s*", "", text, flags=re.I))} if a.topics else {}
-    fix = _tagalogize if lang == "tl" else (lambda x: x)
+    fix = (lambda x: x if re.search(r"\b(?:for|the|of|first|an?|to|is|are|shall|be)\b", x) else _tagalogize(x)) if lang == "tl" else (lambda x: x)  # only short labels; an English sentence is never half-translated
     a.answer = _clean(a.answer)
     if isinstance(a, Full): a.answer, a.details = _calm(a.answer), [_calm(i) for i in _new_facts(a)]
+    elif not a.topics and passages: shape(a, asked, passages, want, rest)
     out = [_bold(a.answer)]
     for key in ("topics",) + _LISTS:
         items = [_TAG.sub("", i).strip() for i in getattr(a, key, []) if i and i.strip()]
@@ -302,10 +427,15 @@ def render(a: Answer, lang: str, passages=None) -> str:
                 near = get_close_matches(it.lower(), names, 1, 0.8)
                 out.append(f"- {names[near[0]] if near else it}")
                 continue
+            if key == "time" and _duration(it): it = _DURATION_LABEL[lang] + it  # a bare "5 and 3 minutes" says nothing alone
             out.append(f"{n}. {_bold(fix(it))}" if key == "steps" else f"- {_bold(fix(it))}")
     declined = declines(a)
+    if gone := [k for k in want if not getattr(a, k, []) and not declined and k not in told_in(a.answer)]:
+        out += ["", messages.NO_DETAIL[lang].format(joined(gone, lang))]
     if a.confirm:
         out += ["", CONFIRM[lang]]
+    elif getattr(a, "more", None) and not declined:
+        out += ["", _OFFER_LINE[lang].format(joined(a.more, lang))]
     if passages and not a.topics and not declined:  # a list of services has no single source, and a decline cites nothing
         if src := _cite(a, passages):
             out += ["", "Source: " + src]
@@ -348,6 +478,15 @@ def useful_next(found, asked, said, context, limit=3):
 
 
 _LOOP = re.compile(r"(\S+)(?:\s+\1){5,}")
+
+
+SHORTER = """
+(Keep `answer` to at most 2 short sentences. Put requirements, steps, fee and time in their lists, not in `answer`.)"""
+
+
+def too_long(a):
+    """Good text that does not stop: asked again, shorter. The same question asked the same way would give the same text."""
+    return len(a.answer) > 500 and not _LOOP.search(a.answer)
 
 
 def looks_broken(a: Answer) -> bool:

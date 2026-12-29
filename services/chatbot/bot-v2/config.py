@@ -5,6 +5,7 @@ EMBED_MODEL = os.getenv("EMBED_MODEL", "bge-m3")
 DOCS_DIR = os.getenv("DOCS_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".private", "documents"))  # uploaded files; updates never touch this folder
 DB_DIR = os.getenv("DB_DIR", os.path.join(os.path.dirname(__file__), "chroma_db"))
 RETRIEVAL = os.getenv("RETRIEVAL", "hybrid")  # "vector" or "hybrid"
+QUERY_CASE = os.getenv("QUERY_CASE", "shout")  # "off", "shout" (search a question that is mostly capitals in lower case) or "all"
 TOP_K = int(os.getenv("TOP_K", "7"))
 MAX_TURNS = int(os.getenv("MAX_TURNS", "10"))  # questions per chat before asking the user to start a new chat
 REASONING = os.getenv("REASONING", "auto")  # qwen3:4b here is thinking-only: it must think (answers stay clean, but slower); others run with thinking off
@@ -28,5 +29,7 @@ MAX_UPLOAD = 25 * 1024 * 1024
 KEEP_ALIVE = os.getenv("KEEP_ALIVE", "12h")  # how long the chat model stays loaded after a question; loading it again makes one person wait about 20 seconds
 EMBED_KEEP = int(os.getenv("EMBED_KEEP", "43200"))  # the same for the search model, in seconds
 BARANGAY = os.getenv("BARANGAY", "Milagrosa")
+# May the answers to the most asked questions be prepared and given without anyone publishing them? Off until the barangay says so.
+AUTO_ANSWERS = os.getenv("AUTO_ANSWERS", "off") == "on"
 NUM_CTX = int(os.getenv("NUM_CTX", "4096"))  # 6144 and up fail to load gemma4:e4b on the 8 GB card
 CTX_CHARS = int(os.getenv("CTX_CHARS", "6500"))  # passages beyond this are left out, so the instructions and the answer always fit

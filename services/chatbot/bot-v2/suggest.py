@@ -112,8 +112,20 @@ def works(question, proof="", said=""):
 def ready(question):
     """The answer of a question that was tried on these documents, so a tapped suggestion gets exactly that answer, at once."""
     if question not in _kept["tried"]: return None
+    shown = [q for _, q in (_kept.get("shown") or {}).get("questions", [])]
+    # Prepared for being asked often: given only when the barangay allows that, and never one staff did not want.
+    if question in _kept.get("top", []) and question not in shown and (not config.AUTO_ANSWERS or question in _kept.get("dismissed", [])): return None
     current()
     return _kept["tried"].get(question)
+
+
+def top(questions):
+    """The most asked questions. Their answers are tried from the documents of now, when nobody is waiting."""
+    current()
+    with _lock: _kept["top"] = list(questions)
+    new = [q for q in questions if q not in _kept["tried"] and not fixes.written(q) and not fixes.on_hold(q)]
+    _wanted[:] = list(dict.fromkeys(_wanted + new))[:24]
+    if new: prepare()
 
 
 def after(question, said, tagalog, limit=3, longest=9):
@@ -168,6 +180,52 @@ def _work():
         _save()
     except Exception as error: print("examples could not be prepared:", type(error).__name__, flush=True)
     finally: _running.release()
+
+
+def drafts():
+    """Questions and answers from the documents that staff may publish in the FAQ. Nothing here is used by itself.
+    These are the tried examples, so they cost no extra work. {drafts, ready: is the list complete?}"""
+    ready = examples()["ready"]
+    shown = _kept.get("shown") or {}
+    out = []
+    asked = [((said.get("sources") or [{}])[0].get("document", ""), q) for q in _kept.get("top", []) if (said := _kept["tried"].get(q))]
+    for name, question in asked + (shown.get("questions", []) if shown.get("version") == _kept["version"] else []):
+        said = _kept["tried"].get(question)
+        if not said or question in _kept.get("dismissed", []) or fixes.written(question) or fixes.on_hold(question) or insights.is_private(question): continue
+        out.append({"question": question, "answer": said["text"].partition("\n\nSource: ")[0], "doc": name, "topic": insights.topic_of(question)})
+    return {"drafts": out, "ready": ready}
+
+
+def dismiss(question):
+    """Staff do not want this draft. It is not offered again."""
+    with _lock: _kept["dismissed"] = [*[q for q in _kept.get("dismissed", []) if q != question], question][-200:]
+    _save()
+
+
+_TAGLISH = ("Say this the way people in Quezon City really talk: Taglish. Use simple Tagalog sentences and keep the common English words, "
+            "such as summons, hearing, clearance, certificate, requirements, fee, office hours, complaint, valid ID. No deep or formal Tagalog, and never whole clauses in English. "
+            "Example: 'Paano kumuha ng barangay clearance? Magdala ng valid ID.' "
+            "Keep every number, amount, date and name exactly. Add nothing and leave nothing out. Reply with the text only.")
+
+
+def _taglish(text, limit):
+    """None when a number got lost or changed, as a fee or a period must stay what the documents say."""
+    said = chat._llm(limit).invoke(f"{_TAGLISH}\n\n{text}").content.strip().strip('"')
+    numbers = lambda words: set(re.findall(r"\d+(?:[.,]\d+)*", words))
+    return said if said and numbers(text) <= numbers(said) else None
+
+
+def tagalog(question, answer=""):
+    """The same question and answer in everyday Taglish, shown to staff as Tagalog to check and publish.
+    The answer is the approved one when it is given, else the bot's own from the documents. None when there is no real answer."""
+    if not answer:
+        try: said = _chain().invoke({"question": question, "tagalog": False})
+        except chat.NothingApproved: return None
+        if not _real(said, "", ""): return None
+        answer = said["text"].partition("\n\nSource: ")[0]
+    asked, told = _taglish(question, 80), _taglish(answer, 700)
+    if not asked or not told or len(asked) > 300: return None
+    return {"question": asked, "answer": told}
 
 
 def prepare():

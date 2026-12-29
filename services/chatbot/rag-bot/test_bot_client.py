@@ -31,11 +31,12 @@ class BotClientTests(unittest.TestCase):
     def test_history_is_per_chat_short_and_expires(self):
         now, seen = [0], []
         client = BotClient(opener=answering(BODY, seen), clock=lambda: now[0])
-        for n in range(5):
+        for n in range(12):
             client.ask('one', f'q{n}')
         client.ask('two', 'other resident')
         self.assertEqual(seen[-1]['history'], [])
-        self.assertEqual(len(client.history('one')), 6)
+        self.assertEqual(len(client.history('one')), 20)  # the last 10 questions and answers
+        self.assertEqual(client.history('one')[0]['content'], 'q2')
         now[0] = 1801
         self.assertEqual(client.history('one'), [])
 

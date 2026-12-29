@@ -3,8 +3,10 @@
 - While one is being fixed, residents who ask the same thing are sent to the Barangay Hall, so the wrong answer is not repeated.
 - When staff wrote the right answer and it was approved, residents get that answer.
 - An entry of the FAQ section is a row too (problem "faq"). It is used before the documents, unless it is hidden or not approved yet.
+- When the document behind an answer was changed or removed, the answer is not used until staff check it. Same rule as the page.
 - When one was closed and the bot makes the same mistake again, it is opened again.
 Which questions are "the same" is decided by plain rules, not by the model: same subject and same thing asked. When unsure, it is not the same."""
+import messages
 import datetime, re, threading, time
 import chat, insights, supa
 
@@ -32,10 +34,18 @@ def kind(question):
     return next((name for name, pattern in _KINDS if pattern.search(question)), "")
 
 
+# "non-resident", "not free", "hindi residente": the opposite question, although the short word is not kept as a word. Same rule as the page.
+_NEGATED = re.compile(r"(?:\b(?:not|hindi|di|without|walang|wala|cannot)\b[\s-]*|\bnon[\s-]*|n't\s+)(?:(?:ba|po|pa|na|ako|siya|sila|kami|tayo|ka|ng|a|an|the|be|to)\b\s*)*([a-zñ]{4,})")
+
+
 def subject(question):
-    text = question.lower()
+    negated = set()
+    def keep(found):
+        negated.add("not:" + found[1].rstrip("s"))
+        return f" {found[1]} "
+    text = _NEGATED.sub(keep, question.lower())
     for pattern, word in _SAME: text = pattern.sub(word, text)
-    return frozenset(word for word in chat._tokens(text) if word not in _ASKING)
+    return frozenset(word for word in chat._tokens(text) if word not in _ASKING) | negated
 
 
 def same(a, b):
@@ -45,10 +55,9 @@ def same(a, b):
     return kind(a) != "" and kind(a) == kind(b) and bool(subject(a)) and subject(a) == subject(b)
 
 
-HELD = {"en": "The barangay is checking this information right now. For the correct details, please ask at the Barangay Hall.",
-        "tl": "Tinitingnan pa po ng barangay ang impormasyong ito. Para sa tamang detalye, magtanong po sa Barangay Hall."}
+HELD = messages.HELD
 SOURCE = "Source: Barangay staff"  # always "Source:", as the Chatbot API takes that line off for the app
-_lock, _seen = threading.Lock(), {"at": 0.0, "rows": []}
+_lock, _seen = threading.Lock(), {"at": 0.0, "rows": [], "times": None}  # times: None until the library was read
 
 
 def current(wait=15):
@@ -56,16 +65,92 @@ def current(wait=15):
     with _lock:
         if time.time() - _seen["at"] > wait:
             _seen["at"] = time.time()
-            try: _seen["rows"] = supa.fixes()
+            try:
+                rows = supa.fixes()
+                if any(f["approved"] and f["answer"] and documents(f) for f in rows):
+                    try: _seen["times"] = supa.document_times()
+                    except Exception as error: print("document dates could not be read:", type(error).__name__, flush=True)  # the last ones read stay in force
+                _seen["rows"] = marked(rows, _seen["times"])
             except Exception as error: print("fixes could not be read:", type(error).__name__, flush=True)
         return _seen["rows"]
+
+
+def documents(fix):
+    """The documents an answer rests on: the one chosen in the FAQ, else those the wrong answer named. None once staff published it without one."""
+    if fix.get("faq_doc"): return [fix["faq_doc"]]
+    if fix.get("checked_at"): return []
+    lines = re.findall(r"(?:^|\n)(?:Source|Pinagmulan): ([^\n]*)", fix.get("bad_answer") or "")
+    return [name.strip() for line in lines for name in re.findall(r"[^,;]+?\.(?:pdf|txt|md)\b", line, re.I)]
+
+
+def outdated(fix, times):
+    """Was a document behind this answer changed or removed after staff last approved or checked it? times: {name: last change}."""
+    if times is None or not (fix["approved"] and fix["answer"]): return False  # not read yet, so nothing is known
+    return any(name not in times or _ms(times[name]) > checked_at(fix) for name in documents(fix))
+
+
+def checked_at(fix):
+    seen = [_ms(note["at"]) for note in fix["history"] or [] if "approved" in str(note.get("did")).lower()]
+    if fix.get("checked_at"): seen.append(_ms(fix["checked_at"]))
+    return max(seen) if seen else _ms(fix["changed_at"]) if fix.get("changed_at") else 0
+
+
+_COMMON = {"barangay", "resident", "residents", "shall", "whereas", "section", "article", "hall", "amount", "with", "from", "this", "that", "will", "must", "each", "every", "your", "have", "been", "they", "their", "pesos", "para", "lang", "kung", "mula", "hindi"}
+
+
+def _plain(text): return {w for w in re.findall(r"[a-zñ]{4,}", text.lower())}
+def _numbers(text): return {float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text) if n.strip(",")}
+
+
+def touches(change, fix):
+    """Could this changed line matter to this answer? Yes unless they clearly have nothing to do with each other, so a doubtful answer is always checked again."""
+    old, new, text = change["old"], change["new"], f"{fix['question']} {fix['answer']}"
+    if same(change["question"], fix["question"]) or (_numbers(old) | _numbers(new)) & _numbers(text): return True
+    if (_plain(old) | _plain(new) | _plain(change["question"])) & _plain(text) - _COMMON: return True
+    return chat.is_tagalog(fix["answer"]) and _plain(old) != _plain(new)  # its words are not those of the line, so they cannot tell
+
+
+def only_lines(fix, name, updates, versions):
+    """Was the document changed since this answer was checked only by single lines that have nothing to do with it?"""
+    put, now = {}, None  # when each version was last put in use
+    for part in versions:
+        put[part["version"]] = max(put.get(part["version"], 0), _ms(part["approved_at"]) if part.get("approved_at") else 0)
+        if part["approval"] == "approved": now = part["version"]
+    since = checked_at(fix)
+    while now is not None and put.get(now, 0) > since:
+        change = next((u["data"] for u in updates if u["data"].get("name") == name and u["data"].get("version_to") == now and any(s["action"] == "approved" and _ms(s["at"]) > since for s in u["steps"])), None)
+        if not change or touches(change, fix) or change["version_from"] >= now: return False
+        now = change["version_from"]
+    return now is not None and bool(put.get(now))
+
+
+_versions = {}
+def marked(rows, times):
+    """Each answer with stale: its document changed in a way that may matter, so it is not used. kept: it changed only in lines about something else."""
+    out, updates = [], None
+    for fix in rows:
+        stale = outdated(fix, times); kept = False
+        if stale:
+            try:
+                import updates as lines
+                if updates is None: updates = lines.listed(supa.events() or [])
+                late = [name for name in documents(fix) if name not in times or _ms(times[name]) > checked_at(fix)]
+                for name in late:
+                    if name in times and _versions.get(name, ("",))[0] != times[name]: _versions[name] = (times[name], supa.versions(name))  # read again only after it changed
+                kept = all(name in times and only_lines(fix, name, updates, _versions[name][1]) for name in late)
+            except Exception as error: print("line changes could not be compared:", type(error).__name__, flush=True)  # then it is checked again, as before
+        out.append(dict(fix, stale=stale and not kept, kept=kept))
+    return out
 
 
 def written(question):
     """The approved answer staff wrote for this question, or None."""
     plain = lambda q: re.sub(r"\W+", " ", q.lower()).strip()
     # A hidden FAQ entry is not used. A hidden correction is, as without it the bot would give the wrong answer again.
-    found = [f for f in current() if f["approved"] and f["answer"] and f["status"] != "right" and not (f["problem"] == "faq" and f.get("faq_hidden")) and same(f["question"], question)]
+    found = [f for f in current() if f["approved"] and f["answer"] and not f.get("stale") and f["status"] != "right" and not (f["problem"] == "faq" and f.get("faq_hidden")) and same(f["question"], question)]
+    # Each language has its own FAQ entry: the asker's first. A Tagalog entry is not for an English question; the documents answer that.
+    tagalog = chat.is_tagalog(question)
+    found = sorted((f for f in found if tagalog or f["problem"] != "faq" or not chat.is_tagalog(f["question"])), key=lambda f: chat.is_tagalog(f["question"]) is not tagalog)
     return next((f["answer"] for f in found if plain(f["question"]) == plain(question)), found[0]["answer"] if found else None)  # the question in the same words first
 
 
@@ -79,7 +164,7 @@ def instead(question, text):
     When this answer gives an amount that staff replaced, about the same subject, the corrected answer is given in its place."""
     given = _values(insights.fees_in(text))
     for f in current():
-        if not (f["approved"] and f["answer"] and f["problem"] == "fee" and f["status"] != "right"): continue
+        if not (f["approved"] and f["answer"] and not f.get("stale") and f["problem"] == "fee" and f["status"] != "right"): continue
         wrong = _values(f["amounts"]) - _values(insights.fees_in(f["answer"]))
         if given & wrong and subject(question) and subject(question) == subject(f["question"]): return f["answer"]
     return None
@@ -130,7 +215,7 @@ def corrections(answers):
             wrong_fee = f["problem"] == "fee" and f["amounts"]
             if wrong_fee and not _values(was["fees"]) & _values(f["amounts"]): continue  # another amount was given, so this mistake was not in it
             if not same(f["question"], was["question"]) and not (wrong_fee and subject(was["question"]) and subject(was["question"]) == subject(f["question"])): continue
-            ready = bool(f["approved"] and f["answer"])
+            ready = bool(f["approved"] and f["answer"] and not f.get("stale"))
             if (ready or f["status"] == "fixed") and was["at"] >= _since(f): continue  # it was given after the correction
             states.append(("corrected", f["answer"]) if ready else ("checking", None) if f["status"] == "open" else ("changed", None))
         if states:

@@ -18,6 +18,15 @@ class MobileAPITests(unittest.TestCase):
         self.bot=MagicMock(); self.bot.starters.return_value=['How much is a cedula?']; self.bot.ask.return_value=dict(REPLY); self.bot.ready.return_value=False
         self.engine=MobileChat(self.store,b'x'*32,self.bot)
 
+    def test_not_helpful_needs_a_chat_and_a_real_id(self):
+        session=self.engine.new_session()['session_id']
+        self.assertEqual(self.engine.rate({'session_id':session,'id':'0123456789ab','not_helpful':True}),{'ok':True})
+        self.bot.rate.assert_called_once_with('0123456789ab',True,False,None)
+        for bad in ({'session_id':session,'id':'../x','not_helpful':True},{'session_id':session,'id':'0123456789ab','not_helpful':'yes'},{'session_id':'0'*32+'.'+'0'*64,'id':'0123456789ab','not_helpful':True}):
+            with self.assertRaises(Exception):
+                self.engine.rate(bad)
+        self.assertEqual(self.bot.rate.call_count,1)
+
     def test_opening_greets_with_starters_and_does_not_ask_the_bot(self):
         session=self.engine.new_session()
         self.assertIn('Kumusta',session['answer'])

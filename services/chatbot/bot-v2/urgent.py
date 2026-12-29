@@ -11,7 +11,7 @@ import config
 KINDS = {"emergency": "Emergency", "abuse": "VAWC / abuse", "selfharm": "Self-harm"}  # the label is what staff see
 
 # Ordinary questions that hold a danger word. They are taken out before the rules look.
-_PLAIN = re.compile(r"\bfire (?:safety|clearance|inspection|exits?|stations?|drills?|permits?|extinguishers?|certificates?|prevention|department|hydrants?|trucks?)\b|\bemergency (?:contacts?|numbers?|hotlines?|director(?:y|ies)|kits?|loans?|plans?|exits?)\b|\bfirst aid (?:training|seminar|kit)\b|\b(?:baby|bridal) shower\b", re.I)
+_PLAIN = re.compile(r"\bfire (?:safety|clearance|inspection|exits?|stations?|drills?|permits?|extinguishers?|certificates?|prevention|department|hydrants?|trucks?)\b|\bemergency (?:contacts?|numbers?|hotlines?|director(?:y|ies)|kits?|loans?|plans?|exits?)\b|\bfirst aid (?:training|seminar|kit)\b|\b(?:baby|bridal) shower\b|\b(?:film|movie|video|photo) shoot(?:ing|s)?\b", re.I)
 _ME = r"(?:\b(?:ako|akin|aq|kami|namin|me|my|us|i|niya|nya|siya|sya|her|him|anak|bata|child|kid|asawa|mister|misis|husband|wife|nanay|tatay|mama|papa|kapatid|kapitbahay|neighbou?r|lola|lolo)\b)"
 _HURT = r"(?:s[iu]n[au]?(?:sa)?(?:ntok|kal|saktan|ktan|ksak|paman?pal)|s[iu]nu?suntok|sinisipa|sinasampal|sinampal|sinipa|b[iu]n[iu]?(?:gbog|bugbog)|binubugbog|bumubugbog|bugbog|pinapalo|pinalo|ginugulpi|ginulpi|binabantaan|pinagbabantaan|tinatakot|tinutukan|sinasaktan|sinaktan|nanakit|nananakit)"
 RULES = [

@@ -201,6 +201,21 @@ class MobileChat:
                 return
         self._work()
 
+    def rate(self, payload, resident=None):
+        """The resident marks an answer of this chat as helpful or not helpful, or takes that back."""
+        self.validate_session(payload.get('session_id'), resident)
+        row_id, not_helpful = payload.get('id'), payload.get('not_helpful')
+        if not (isinstance(row_id, str) and re.fullmatch('[0-9a-f]{12}', row_id) and isinstance(not_helpful, bool)):
+            raise APIError(400, 'Invalid mark.')
+        helpful, reason = payload.get('helpful') is True and not not_helpful, payload.get('reason')
+        if reason not in (None, 'wrong', 'incomplete', 'off_topic', 'unclear', 'outdated', 'tagalog', 'other'):
+            raise APIError(400, 'Invalid mark.')
+        try:
+            self.bot.rate(row_id, not_helpful, helpful, reason if not_helpful else None)
+        except (BotUnavailable, TimeoutError):
+            raise APIError(503, BOT_OFF)
+        return {'ok': True}
+
     def corrections(self, payload):
         """The phone sends the fee answers it kept; it learns which ones were corrected. Nothing is logged or saved."""
         answers = payload.get('answers')
@@ -410,7 +425,7 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
                     if not api_key or not hmac.compare_digest(provided.encode(), api_key.encode()):
                         raise APIError(401, 'Hindi tinanggap ang chatbot API key.')
                 voice_route = self.path in {'/transcribe','/extract','/summarize'}
-                if self.path not in {'/api/session','/api/chat','/api/chat/stream','/api/corrections'} and not voice_route:
+                if self.path not in {'/api/session','/api/chat','/api/chat/stream','/api/corrections','/api/rate'} and not voice_route:
                     raise APIError(404, 'Not found')
                 if self.headers.get('Transfer-Encoding'):
                     raise APIError(400, 'Transfer encoding is not supported.')
@@ -440,7 +455,7 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
                     self.send_stream_event({'type': 'done', 'result': body})
                     runtime_logger().info('http request_id=%s method=POST route=/api/chat/stream status=200 duration_ms=%.1f', self.request_id, (time.perf_counter()-self.request_started)*1000)
                     return
-                body = (engine.new_session(resident) if self.path == '/api/session' else engine.corrections(payload) if self.path == '/api/corrections'
+                body = (engine.new_session(resident) if self.path == '/api/session' else engine.corrections(payload) if self.path == '/api/corrections' else engine.rate(payload, resident) if self.path == '/api/rate'
                         else engine.reply(payload, resident=resident))
                 self.respond(200, body)
             except SessionAccessDenied:
