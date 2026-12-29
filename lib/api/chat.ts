@@ -14,6 +14,7 @@ export type ChatMessage = {
   language?: "english" | "tagalog" | "taglish";
   currentStep?: "categories" | "topics" | "detail" | "answer";
   about?: FeeAnswer;
+  rateId?: string;
 };
 
 /** An answer with a fee, kept on this phone so a later correction can be shown (lib/api/feeAnswers.ts). */
@@ -84,6 +85,14 @@ export async function findCorrections(answers: FeeAnswer[]): Promise<Correction[
   });
 }
 
+export type Rating = "up" | "down" | null;
+
+/** Like or Dislike on an answer of this chat, or taking it back. The barangay sees the question, never who asked. */
+export async function rateAnswer(sessionId: string, id: string, rating: Rating, reason?: string): Promise<void> {
+  const body = await withGatewayRetry((url) => request(url, legacyKey(), "/api/rate", { session_id: sessionId, id, not_helpful: rating === "down", helpful: rating === "up", reason }, 20_000));
+  if (!body?.ok) throw new Error("Hindi naipadala. Subukan muli.");
+}
+
 export async function createBotSession(): Promise<string> {
   return (await openBotSession()).sessionId;
 }
@@ -114,7 +123,8 @@ function parseBotMessage(text: string, body: any): ChatMessage {
   const language: FeeAnswer["language"] = body.language === "english" || body.language === "tagalog" ? body.language : "taglish";
   const about = typeof body.about?.question === "string" && typeof body.about.at === "number" && Array.isArray(body.about.fees)
     ? { question: body.about.question, fees: body.about.fees.filter((fee: unknown) => typeof fee === "string"), at: body.about.at, language } : undefined;
-  return { id: `bot-${Date.now()}`, from: "bot", text: replyText, citations, suggestions, about,
+  const rateId = typeof body.rate_id === "string" && /^[0-9a-f]{12}$/.test(body.rate_id) ? body.rate_id : undefined;
+  return { id: `bot-${Date.now()}`, from: "bot", text: replyText, citations, suggestions, about, rateId,
     status: body.status, retryable: body.retryable === true,
     retryQuery: body.retryable === true ? text : undefined,
     language,

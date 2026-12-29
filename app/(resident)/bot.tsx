@@ -1,7 +1,7 @@
 import { BackButton } from "@/components/BackButton";
 import { Text, TextInput } from "@/components/AppText";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { View, Pressable, ScrollView, Keyboard, type ScrollViewInstance } from "react-native";
+import { View, Pressable, ScrollView, Keyboard, type ScrollViewInstance, AccessibilityInfo, Animated as RNAnimated } from "react-native";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -18,7 +18,7 @@ import { useKeyboardHandler } from "react-native-keyboard-controller";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useFocusEffect, useNavigation } from "expo-router";
 import { Ionicons } from "@/components/AppIcon";
-import { sendBotMessage, createBotSession, openBotSession, CHAT_CATEGORIES, CHAT_GREETING, CHAT_CLOSING, CHAT_CHOICE_LABELS, findCorrections, type ChatMessage, type Correction } from "@/lib/api/chat";
+import { sendBotMessage, createBotSession, openBotSession, CHAT_CATEGORIES, CHAT_GREETING, CHAT_CLOSING, CHAT_CHOICE_LABELS, findCorrections, rateAnswer, type Rating, type ChatMessage, type Correction } from "@/lib/api/chat";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { colors } from "@/lib/theme";
 import { ChatResponse } from "@/components/chat/ChatResponse";
@@ -188,6 +188,76 @@ function suggestionHeading(message: ChatMessage): string {
   return CHAT_CHOICE_LABELS[key][message.language ?? "taglish"];
 }
 
+
+// Why a Dislike. The same keys as in the bot and the database.
+const REASONS = [["wrong", "Wrong information", "Maling impormasyon"], ["incomplete", "Missing details", "May kulang"], ["off_topic", "Not what I asked", "Iba ang sagot"],
+  ["unclear", "Hard to understand", "Mahirap intindihin"], ["outdated", "Out of date", "Luma na"], ["tagalog", "Poor Tagalog", "Pangit ang Tagalog"], ["other", "Something else", "Iba pa"]] as const;
+
+/** Like or Dislike for one answer, with an optional reason for a Dislike. Pressing it again takes it back. */
+function Rate({ message, sessionId }: { message: ChatMessage; sessionId: string | null }) {
+  const [rating, setRating] = useState<Rating>(null);
+  const [reason, setReason] = useState<string>();
+  const [asking, setAsking] = useState(false); // the reasons are open; nothing is sent until Send
+  const [state, setState] = useState<"ready" | "sending" | "failed">("ready");
+  const english = message.language === "english";
+  const pop = useRef(new RNAnimated.Value(1)).current; // the thumb of a Like grows and settles once
+  async function cheer() {
+    if (await AccessibilityInfo.isReduceMotionEnabled()) return;
+    pop.setValue(0.6);
+    RNAnimated.spring(pop, { toValue: 1, friction: 3, tension: 160, useNativeDriver: true }).start();
+  }
+  async function send(next: Rating, why?: string) {
+    if (!sessionId || !message.rateId) return;
+    setState("sending");
+    try { await rateAnswer(sessionId, message.rateId, next, why); setRating(next); setReason(why); setAsking(false); setState("ready"); }
+    catch { setState("failed"); }
+  }
+  const chip = (label: string, on: boolean, press: () => void, icon?: "thumbs-up" | "thumbs-down") => (
+    <Pressable key={label} accessibilityRole="button" accessibilityState={{ selected: on }} disabled={state === "sending"} onPress={press} hitSlop={8}
+      style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 36, paddingHorizontal: 12, borderRadius: 18, borderWidth: 1, borderColor: on ? colors.primary : colors.outlineVariant, opacity: state === "sending" ? 0.5 : 1 }}>
+      {icon ? <RNAnimated.View style={icon === "thumbs-up" ? { transform: [{ scale: pop }] } : undefined}><Ionicons name={on ? icon : `${icon}-outline`} size={14} color={on ? colors.primary : colors.onSurfaceVariant} /></RNAnimated.View> : null}
+      <Text className="text-[12px] font-semibold" style={{ color: on ? colors.primary : colors.onSurfaceVariant }}>{label}</Text>
+    </Pressable>
+  );
+  return (
+    <View style={{ gap: 8, marginTop: 12 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        {chip(english ? "Helpful" : "Nakatulong", rating === "up", () => { setReason(undefined); if (rating !== "up") cheer(); send(rating === "up" ? null : "up"); }, "thumbs-up")}
+        {chip(english ? "Not helpful" : "Hindi nakatulong", rating === "down" || asking, () => { if (rating !== "down") setAsking(!asking); }, "thumbs-down")}
+      </View>
+      {asking ? (
+        <View style={{ gap: 8, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: colors.outlineVariant }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 4 }}>
+            <Text className="text-[13px] font-semibold">{english ? "What was wrong?" : "Ano ang mali?"}</Text>
+            <Text className="text-[12px] text-ink-soft">{english ? "Optional. Pick one." : "Hindi kailangan. Pumili ng isa."}</Text>
+          </View>
+          {REASONS.map(([key, en, tl]) => (
+            <Pressable key={key} accessibilityRole="radio" accessibilityState={{ selected: reason === key }} disabled={state === "sending"} onPress={() => setReason(reason === key ? undefined : key)}
+              style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, borderColor: reason === key ? colors.primary : colors.outlineVariant }}>
+              <Ionicons name={reason === key ? "checkmark-circle" : "ellipse-outline"} size={18} color={reason === key ? colors.primary : colors.onSurfaceVariant} />
+              <Text className="text-[13px]" style={{ flex: 1 }}>{english ? en : tl}</Text>
+            </Pressable>
+          ))}
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 8 }}>
+            <Pressable accessibilityRole="button" onPress={() => { setAsking(false); setReason(undefined); }} hitSlop={8} style={{ minHeight: 40, justifyContent: "center", paddingHorizontal: 12 }}>
+              <Text className="text-[13px] text-ink-soft">{english ? "Cancel" : "Kanselahin"}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" disabled={state === "sending"} onPress={() => send("down", reason)} style={{ minHeight: 40, justifyContent: "center", paddingHorizontal: 18, borderRadius: 20, backgroundColor: colors.primary, opacity: state === "sending" ? 0.6 : 1 }}>
+              <Text className="text-[13px] font-semibold" style={{ color: "#fff" }}>{state === "sending" ? (english ? "Sending" : "Ipinapadala") : english ? "Send report" : "Ipadala"}</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+      {!asking && rating ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <Text className="text-[12px] text-ink-soft" accessibilityLiveRegion="polite">{rating === "up" ? (english ? "Thank you." : "Salamat po.") : english ? "Report sent to the barangay. Thank you." : "Naipadala na sa barangay. Salamat po."}</Text>
+          {chip(english ? "Undo" : "Bawiin", false, () => { setReason(undefined); send(null); })}
+        </View>
+      ) : null}
+      {state === "failed" ? <Text className="text-[12px] text-ink-soft" accessibilityLiveRegion="polite">{english ? "Not sent. Please try again." : "Hindi naipadala. Pakisubukan muli."}</Text> : null}
+    </View>
+  );
+}
 
 /**
  * FIXED — was a static header that owned its own tab-root hero treatment
@@ -516,6 +586,7 @@ export default function BotScreen() {
                           avatar (was tuned for the old 24px one). */}
                       <View className="flex-1" style={{ minWidth: 0, paddingTop: 4 }}>
                         <ChatResponse message={m} />
+                        {m.rateId && m.id !== streamingId ? <Rate message={m} sessionId={sessionRef.current} /> : null}
                         {m.suggestions?.length ? (
                           <View style={{ marginTop: 24, paddingTop: 16, borderTopWidth: 1, borderTopColor: colors.outlineVariant, gap: 12 }}>
                             <Text className="text-[12px] font-semibold text-ink-soft" style={{ marginBottom: 2 }}>{suggestionHeading(m)}</Text>
