@@ -29,6 +29,11 @@ MAX_UPLOAD = 25 * 1024 * 1024
 KEEP_ALIVE = os.getenv("KEEP_ALIVE", "12h")  # how long the chat model stays loaded after a question; loading it again makes one person wait about 20 seconds
 EMBED_KEEP = int(os.getenv("EMBED_KEEP", "43200"))  # the same for the search model, in seconds
 BARANGAY = os.getenv("BARANGAY", "Milagrosa")
+# Are the answers that staff published in the old Answers page still given? Off: the documents answer. The rows stay in the database.
+PUBLISHED_ANSWERS = os.getenv("PUBLISHED_ANSWERS", "off") == "on"
+# Up to three question buttons after an answer, made from what the documents state (services.py), in place of the ones the model writes. On in the test copy.
+SERVICE_BUTTONS = os.getenv("SERVICE_BUTTONS", "on") == "on"
+PORT = int(os.getenv("BOT_PORT", "8765"))  # the test copy runs beside the live bot on another one
 # May the answers to the most asked questions be prepared and given without anyone publishing them? Off until the barangay says so.
 AUTO_ANSWERS = os.getenv("AUTO_ANSWERS", "off") == "on"
 NUM_CTX = int(os.getenv("NUM_CTX", "4096"))  # 6144 and up fail to load gemma4:e4b on the 8 GB card

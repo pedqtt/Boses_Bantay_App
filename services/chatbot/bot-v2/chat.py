@@ -260,6 +260,19 @@ def calm(q):
     return q
 
 
+_NAMED = _re.compile(r"\b(resolution|resolusyon|ordinance|ordinansa)\s*(?:no\.?|number|blg\.?|#)?\s*(\d{1,4}(?:-\d+)*)", _re.I)
+
+
+def named_paper(q, docs):
+    """The documents a question names by number ("Resolution 357"). Their neighbours look alike, so the search must not mix them."""
+    found = set()
+    for kind, number in _NAMED.findall(q):
+        word = "resolution" if kind.lower().startswith("resol") else "ordinance"
+        pattern = _re.compile(rf"\b{word}\s+no\.?\s*{_re.escape(number)}\b", _re.I)
+        found |= {d.metadata.get("source") for d in docs if pattern.search(d.page_content) or pattern.search(d.metadata.get("source") or "")}
+    return found
+
+
 def make_retriever(mode=None, k=None, expand=True, store=None):
     """Meaning search + keyword search (BM25), merged by rank (RRF). mode 'vector' = meaning only.
     expand: a best match that is one part of a longer section brings its other parts, so fee, steps and requirements stay together."""
@@ -304,6 +317,14 @@ def make_retriever(mode=None, k=None, expand=True, store=None):
                 if sc[i] > 0:  # meaning counts a bit more: many questions are Tagalog over English documents
                     ranks.setdefault(docs[i].page_content, [docs[i], 0])[1] += 0.6 / (20 + r)
         hits = [d for d, _ in sorted(ranks.values(), key=lambda x: -x[1])[:k]]
+        only = named_paper(q, docs)
+        if only:  # that document alone: its parts that match best first, then the rest of it, as far as there is room
+            best = [d for d, _ in sorted(ranks.values(), key=lambda x: -x[1]) if d.metadata.get("source") in only]
+            used, fit, seen = 0, [], set()
+            for p in best + [d for d in docs if d.metadata.get("source") in only]:
+                if p.page_content not in seen and used + len(p.page_content) <= config.CTX_CHARS:
+                    seen.add(p.page_content); fit.append(p); used += len(p.page_content)
+            return fit
         if not expand:
             return hits
         out, seen, extra = [], set(), 0
@@ -503,6 +524,7 @@ def build(full=False, store=None):
         return {"text": answer.FALLBACK[lang], "language": lang, "sources": []} if full else answer.FALLBACK[lang]
     answers = RunnableLambda(run)
     object.__setattr__(answers, "pool", retriever.pool)
+    object.__setattr__(answers, "search", retriever)
     object.__setattr__(answers, "start", lambda q: None if is_smalltalk(q) or is_overview(q) else retriever.start(q))
     return answers
 

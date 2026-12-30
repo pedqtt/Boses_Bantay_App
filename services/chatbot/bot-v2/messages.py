@@ -17,6 +17,11 @@ OFFER = {"en": {"requirements": "the requirements", "steps": "the steps", "fee":
          "tl": {"requirements": "requirements", "steps": "steps", "fee": "bayad", "time": "processing time", "who": "eligibility"}}
 
 # Follow-ups of an offer.
+# Somebody asked for a thing the documents say nothing about: say so, and what there is of that kind.
+UNLISTED = {"en": "Our documents don't mention {}. For {}, we only have:", "tl": "Walang nabanggit sa documents tungkol sa {}. Sa {}, ito lang po ang meron:"}
+UNLISTED_NEAR = {"en": "Our documents don't mention {}. The closest things they cover are:", "tl": "Walang nabanggit sa documents tungkol sa {}. Ito po ang pinakamalapit na meron:"}
+UNLISTED_NONE = {"en": "Our documents don't mention {}.", "tl": "Walang nabanggit sa documents tungkol sa {}."}
+UNLISTED_END = {"en": "Please ask the Barangay Hall.", "tl": "Magtanong po sa Barangay Hall."}
 DECLINED = {"en": "Okay. Just ask if you need anything else.", "tl": "Sige po. Magtanong lang po kung may iba pa kayong kailangan."}
 WHAT_ELSE = {"en": "What would you like to know about the barangay's services?", "tl": "Ano po ang gusto n'yong malaman tungkol sa serbisyo ng barangay?"}
 WANTED = {"en": "Here is what you need to know.", "tl": "Ito po ang detalye."}

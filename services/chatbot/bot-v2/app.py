@@ -8,7 +8,7 @@ from fastapi import FastAPI, UploadFile, File, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 import time
-import answer, config, chat, fixes, followup, groups, ingest, known, similar, supa, insights, urgent, suggest
+import answer, config, chat, fixes, followup, groups, ingest, known, services, similar, supa, insights, urgent, suggest
 import messages, updates
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -57,7 +57,7 @@ class Q(BaseModel):
 
 
 @app.get("/api/config")
-def conf(): return {"max_turns": config.MAX_TURNS, "stop": True}
+def conf(): return {"max_turns": config.MAX_TURNS, "stop": True, "published": config.PUBLISHED_ANSWERS, "buttons": config.SERVICE_BUTTONS}
 
 NOT_FOUND, REMINDER = messages.NOT_IN_DOCUMENTS, messages.REMINDER
 # An answer about requirements, steps, time or a schedule (the labels of a full answer, or the same words in a short one).
@@ -71,10 +71,62 @@ def remind(text, lang, small=False):
     for old in (answer.CONFIRM["tl"], answer.CONFIRM["en"], *messages.OLD_CHECK_LINES, REMINDER["tl"], REMINDER["en"]): body = body.replace(old, "")
     body = body.rstrip()
     if small or not body or answer._DECLINE.search(body) or _SENDS.search(body) or any(body.startswith(x) for x in (*answer.NOT_STATED.values(), *answer.FALLBACK.values(), *fixes.HELD.values(), *NOT_FOUND.values())): return text
-    if not (insights.fees_in(body) or _PROCESS.search(body)): return text
+    if not (insights.fees_in(body) or _PROCESS.search(re.sub(r"\d+(?:st|nd|rd|th)? day of|ika-\d+ (?:na )?araw ng", "", body, flags=re.I))): return text  # a date is not a processing time
     return f"{body}\n\n{REMINDER[lang]}{mark}{source}"
 
 # The model sometimes calls a barangay service "not about the barangay" only because no document mentions it.
+
+class Wanted(BaseModel):
+    thing: str
+    in_english: str
+    offered: bool
+    related: list[str]
+
+WANTED = ("A resident asks a barangay something. Read the TEXT and the LIST, then fill in:\n"
+          "`thing` = the thing they are asking about (an item, service, place or document), copied from their own words, 1 to 4 words.\n"
+          "`in_english` = that thing in English.\n"
+          "`offered` = true if the TEXT or the LIST says anything about that very thing, under any name or in any language. false only if neither does; "
+          "something merely similar (another sport, place, vehicle, animal, test or document) does not count.\n"
+          "`related` = the TOPICS that are about the same kind of thing as the one asked for, copied exactly; empty if none is.\n\nLIST:\n{}\n\nTOPICS:\n{}\n\nTEXT:\n{}\n\nQuestion: {}")
+
+class Found(BaseModel):
+    question_in_english: str
+    quote: str
+
+LOOK = ("Translate the question to English. Then copy the one line of the TEXT that tells the person something about \"{}\": the thing itself by any name, or a rule for a wider group it belongs to. "
+        "A line about a different thing of the same kind (another sport, animal, vehicle or document) does not count. Leave `quote` empty if there is no such line.\n\nTEXT:\n{}\n\nQuestion: {}")
+
+def sibling(thing, line):
+    """True when the line names another thing of the same kind: it has the last word of `thing` ("court") but none of the words that tell which one ("volleyball")."""
+    *which, kind = [w.rstrip("s") for w in re.findall(r"[a-z]+", thing.lower())] or [""]
+    found = {w.rstrip("s") for w in re.findall(r"[a-z]+", line.lower())}
+    return bool(which) and kind in found and not found & set(which)
+
+def judge(asked, options, passages, topics):
+    listed = lambda x: "\n".join(f"- {o}" for o in x) or "(none)"
+    passages_text = [d.page_content for d in passages]
+    try:
+        found = chat._llm(160).with_structured_output(Wanted).invoke(WANTED.format(listed(options), listed(topics), "\n\n".join(d.page_content for d in passages), asked))
+        offered = found.offered
+        if not offered:  # said to be missing: look once more for a line about it, so what a document does say is never denied
+            text = "\n".join([*passages_text, *options])
+            quote = " ".join(chat._llm(160).with_structured_output(Found).invoke(LOOK.format(found.thing, text, asked)).quote.split())
+            offered = len(quote) > 8 and quote.lower() in " ".join(text.split()).lower() and not sibling(found.in_english, quote)
+            if offered: print("not-mentioned answer dropped, a document line covers it:", quote[:80], flush=True)
+        return found.thing, offered, found.related
+    except chat.GiveWay: raise
+    except Exception as error:
+        print("the thing asked for could not be named:", type(error).__name__, flush=True)
+        return "", True, []
+
+def not_offered(asked, full):
+    """The fixed answer for a thing no document mentions ("pickleball court"), or None."""
+    try:
+        search = chain(full).search
+        pool = search.pool()
+    except (chat.NothingApproved, supa.NoAccess): raise
+    except Exception: return None
+    return services.unlisted(asked, services.current(pool), pool, judge, search)
 
 def said_before(history):
     return next((m["content"] for m in reversed(history) if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str)), "")
@@ -106,12 +158,14 @@ def logged(q, source, run, history):
     try:
         # An answer that staff wrote comes first. While an answer is being fixed, residents are sent to the Barangay Hall; staff still see what the bot says.
         right = None if small else fixes.written(asked["question"])
+        missing = None if small or right or ready else not_offered(asked["question"], resident)
         if right: out = reply(f"{right}\n\n{fixes.SOURCE}")
+        elif missing: out = reply(services.unlisted_answer(missing, lang))
         elif resident and not small and fixes.on_hold(asked["question"]): out, held = reply(fixes.HELD[lang]), True
         else:
             out = (ready if resident else ready["text"]) if ready else known.work_out(asked["question"], asked["tagalog"], lambda: run(asked), resident)
             said = out["text"] if isinstance(out, dict) else out
-            if not small and insights._OFF_TOPIC.search(said) and insights.topic_of(asked["question"]) != "Other": out = reply(NOT_FOUND[lang])
+            if not small and not missing and insights._OFF_TOPIC.search(said) and insights.topic_of(asked["question"]) != "Other": out = reply(NOT_FOUND[lang])
             right = None if small else fixes.instead(asked["question"], out["text"] if isinstance(out, dict) else out)
             if right: out = reply(f"{right}\n\n{fixes.SOURCE}")
             elif resident and not small and fixes.repeats(asked["question"], out["text"]): out, held = reply(fixes.HELD[lang]), True
@@ -122,7 +176,7 @@ def logged(q, source, run, history):
     text = out["text"] if isinstance(out, dict) else out
     row_id = insights.record(asked["question"], text, (time.time() - began) * 1000, source, smalltalk=small, typed=q.question, held=held, private=private)
     if row_id and not small and not held and not right:
-        answered[row_id] = (asked["question"], text, asked["tagalog"])
+        answered[row_id] = (asked["question"], text, asked["tagalog"], list(history))
         while len(answered) > 40: answered.pop(next(iter(answered)))
     shown = text if held else remind(text, lang, small)  # the log keeps the answer itself, so equal answers stay equal
     if shown != text: out, text = ({**out, "text": shown} if isinstance(out, dict) else shown), shown
@@ -146,7 +200,20 @@ class Row(BaseModel):
 def next_questions(row: Row, request: Request):
     """Questions to ask after this answer. Asked for once the answer is on screen, so the answer itself is not slower."""
     allow(request, "read")
-    return suggest.after(*answered[row.id]) if row.id in answered else []
+    if row.id not in answered: return []
+    question, text, tagalog, history = answered[row.id]
+    if config.SERVICE_BUTTONS:
+        pool = chain(False).pool()
+        found = services.current(pool)
+        return services.unlisted_buttons(found, text, tagalog) or services.after(found, question, text, tagalog, history, decided=services.decisions(pool))
+    return suggest.after(question, text, tagalog)
+
+@app.get("/api/buttons")
+def first_buttons(request: Request):
+    """The first questions of a new chat, one for each of three services."""
+    allow(request, "read")
+    pool = chain(False).pool()
+    return services.starters(services.current(pool), day=int(time.time() // 86400), decided=services.decisions(pool))
 
 class Asked(BaseModel):
     asked: list[str] = Field(default=[], max_length=12)
@@ -449,13 +516,17 @@ def resident_warm():
     chain(True); return {"ready": True}
 
 
+TEST_COPY = config.PORT != 8765  # a copy on another port leaves the work in the background to the live bot
+
 def warm():
     """Loads the model and the library right after a start, so the first person does not wait for it."""
-    try: urgent.check("hello"); [chain(full) for full in (True, False)]; chat.make_retriever()("barangay certificate"); suggest.examples()
+    try:
+        urgent.check("hello"); [chain(full) for full in (True, False)]; chat.make_retriever()("barangay certificate")
+        if not TEST_COPY: suggest.examples()
     except Exception as error: print("could not get ready early:", type(error).__name__, flush=True)
 
 if __name__ == "__main__":
     insights.start()
-    groups.keep()
+    if not TEST_COPY: groups.keep()  # the test copy leaves the work in the background to the live bot
     threading.Thread(target=warm, daemon=True).start()
-    import uvicorn; uvicorn.run(app, host="127.0.0.1", port=8765, access_log=False)
+    import uvicorn; uvicorn.run(app, host="127.0.0.1", port=config.PORT, access_log=False)

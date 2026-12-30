@@ -6,7 +6,7 @@
 - When the document behind an answer was changed or removed, the answer is not used until staff check it. Same rule as the page.
 - When one was closed and the bot makes the same mistake again, it is opened again.
 Which questions are "the same" is decided by plain rules, not by the model: same subject and same thing asked. When unsure, it is not the same."""
-import messages
+import config, messages
 import datetime, re, threading, time
 import chat, insights, supa
 
@@ -147,7 +147,7 @@ def written(question):
     """The approved answer staff wrote for this question, or None."""
     plain = lambda q: re.sub(r"\W+", " ", q.lower()).strip()
     # A hidden FAQ entry is not used. A hidden correction is, as without it the bot would give the wrong answer again.
-    found = [f for f in current() if f["approved"] and f["answer"] and not f.get("stale") and f["status"] != "right" and not (f["problem"] == "faq" and f.get("faq_hidden")) and same(f["question"], question)]
+    found = [f for f in current() if f["approved"] and f["answer"] and not f.get("stale") and f["status"] != "right" and not (f["problem"] == "faq" and (f.get("faq_hidden") or not config.PUBLISHED_ANSWERS)) and same(f["question"], question)]
     # Each language has its own FAQ entry: the asker's first. A Tagalog entry is not for an English question; the documents answer that.
     tagalog = chat.is_tagalog(question)
     found = sorted((f for f in found if tagalog or f["problem"] != "faq" or not chat.is_tagalog(f["question"])), key=lambda f: chat.is_tagalog(f["question"]) is not tagalog)
