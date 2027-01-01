@@ -12,6 +12,12 @@ class Related(unittest.TestCase):
         self.assertEqual(related.soon(lambda: 1 / 0), [])
         self.assertEqual(related.soon(lambda: ["Magkano ang bayad sa cedula?"]), ["Magkano ang bayad sa cedula?"])
 
+    def test_what_residents_typed_is_never_offered(self):
+        with patch.object(related.services, "current", return_value=[]), patch.object(related.services, "unlisted_buttons", return_value=[]), \
+             patch.object(related, "_candidates", return_value=[]) as candidates:
+            related.rows([], "pa reserve sa court", "Sagot.\n\nSource: a.pdf p.1", True)
+        self.assertEqual(candidates.call_args.args[5], {})
+
     def test_only_close_questions_are_offered_and_the_closest_first(self):
         vectors = [[1, 0], [0, 1], [0.6, 0.8], [0.9, 0.436], [0.2, 0.98]]  # said, asked, then the options
         with patch.object(related.services, "current", return_value=[]), patch.object(related.services, "unlisted_buttons", return_value=[]), \
