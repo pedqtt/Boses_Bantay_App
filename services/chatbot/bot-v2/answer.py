@@ -82,6 +82,31 @@ def only_a_reason(basis, texts):
     return best[True] >= 0.6 and best[False] < 0.6
 
 
+# Words that make something a punishment. Such a line is checked against the resolutions even when the reply cites another document.
+PENALTY = re.compile(r"suspend|suspind|sususpind|penalt|parusa|\bmulta\b|hindi\b[^.\n]{0,25}\b(?:ma|bi)?bigyan|not be (?:issued|given)", re.I)
+# Words that make something sound like a duty, a ban or a punishment.
+BINDING = re.compile(r"obligad|obligat|\brequired\b|mandator|\bmust\b|kailangan(?:g)?\b[^.\n]{0,40}\b(?:dumalo|pumunta|mag-?attend|sumunod)|hindi\b[^.\n]{0,25}\b(?:ma|bi)?bigyan|not be (?:issued|given)|\bbawal\b|prohibit|suspend|suspind|sususpind|penalt|parusa|\bmulta\b|\bfined?\b", re.I)
+REASONS_ONLY = """
+(What you said is printed only among the reasons of this document (WHEREAS), not in the part that was decided, so it is not known to be a rule. Do not answer yes, and do not say as a rule that anyone is required, banned or punished. This is what was decided: "{decided}". Start `answer` by saying that in your own everyday words ("Ayon sa resolusyon, ..." in Tagalog, "The resolution ..." in English), never in its legal wording and never in capitals. Then, in at most two short sentences that begin "Sa mga dahilan nito, " or "Its reasons say ", state what those reasons say that answers this person. If they name a suspension, fine or refusal, that comes first: what may be stopped, for whom and for how long. Say it no stronger than printed (for example "nakikita ng konseho na kailangang ..."). Never write only that something is mentioned in the reasons or provisions: say what it is. Put the passage numbers in `sources`.)"""
+REASON_PENALTY = """
+(The reasons print this, so say it in the "Sa mga dahilan nito" or "Its reasons say" sentence, with who and how long, as what the council thinks is needed and not as a rule. Keep who does what the same way round: "in ignoring" is "kapag binalewala", never "kapag hindi binalewala": "{line}")"""
+
+
+def reason_only(said, texts):
+    """The words of what was decided, when `said` sounds like a rule that only the reasons of these resolutions or ordinances mention. Else "".
+    texts: every passage of the documents that were cited."""
+    if not BINDING.search(said): return ""
+    clauses = [c for t in texts for c in _CLAUSE.split(t.split("\n", 1)[-1] if t.startswith("[") else t)[1:]]
+    reasons = [c for c in clauses if _REASON.match(c)]
+    decided = [c for c in clauses if not _REASON.match(c)]
+    if not decided or not any(BINDING.search(c) for c in reasons) or any(BINDING.search(c) for c in decided): return ""
+    at = next((i for i, c in enumerate(decided) if re.search(r"RESOLVED|ORDAINED|IPINAPASYA", c)), 0)
+    words = " ".join(" ".join(decided[at:at + 3]).split())  # "BE IT RESOLVED AS IT IS HEREBY RESOLVED, to ..." is cut at each of its marks
+    plain = re.sub(r"^(?:(?:NOW,? *THEREFORE|BE IT|AS IT IS|HEREBY|RESOLVED|ORDAINED|IPINAPASYA)\W+)+", "", words, flags=re.I)
+    plain = re.sub(r"^.{0,250}?\b(?:RESOLVED|ORDAINED)\b(?: AS IT IS HEREBY (?:RESOLVED|ORDAINED)\b)?\W+", "", plain) or words
+    return re.split(r"(?i)\band for other purposes|\bresolved further\b", plain)[0].strip(" ,;.").lower()[:300]
+
+
 _PRICE = re.compile(r"(?:₱|\bPHP|\bP) ?\d[\d,]*(?:\.\d+)?")
 
 

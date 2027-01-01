@@ -422,6 +422,17 @@ def build(full=False, store=None):
         files = {docs[int(n) - 1].metadata.get("source") for n in answer.cited(a, passages)}
         return answer.only_a_reason(a.basis, [d.page_content for d in retriever.pool() if d.metadata.get("source") in files])
 
+    def as_rule(a, docs, passages):
+        """What was decided, when this reply states as a rule something its document only gives as a reason."""
+        if not docs or answer.declines(a): return ""
+        files = {docs[int(n) - 1].metadata.get("source") for n in answer.cited(a, passages)}
+        said = " ".join([a.answer, *getattr(a, "details", []), *a.who, *a.requirements, *a.steps, *a.where])
+        text_of = lambda names: [d.page_content for d in retriever.pool() if d.metadata.get("source") in names]
+        decided = answer.reason_only(said, text_of(files))
+        if decided or not answer.PENALTY.search(said) or any(answer.PENALTY.search(t) for t in text_of(files)): return decided
+        # a punishment that the cited document never prints came from another passage: look at each of the others
+        return next((found for name in {d.metadata.get("source") for d in docs} - files if (found := answer.reason_only(said, text_of({name})))), "")
+
     def list_kinds(found, lang):
         """The kinds of one service, each with what it covers, and a question which one is needed. Needs no model."""
         import messages
@@ -438,7 +449,7 @@ def build(full=False, store=None):
         if docs and answer.declines(a) and off_language(a.answer, lang == "tl"):
             a.answer, a.confirm = answer.NOT_STATED[lang], False  # "not stated" in the language of the question, whatever the model wrote
         if docs and not a.topics: answer.add_fees(a, q, passages, docs)
-        note = answer.NOT_DECIDED[lang] if undecided(a, docs, passages) else ""
+        note = answer.NOT_DECIDED[lang] if undecided(a, docs, passages) or as_rule(a, docs, passages) else ""
         if note: a.confirm = False
         text = answer.render(a, lang, passages, q, want, rest)
         if note:
@@ -500,7 +511,11 @@ def build(full=False, store=None):
                 if not firm and undecided(a, docs, passages) and not (early and not answer._FIRM.search(a.answer)):
                     firm = a; nudge += answer.REWORD.format(line=" ".join(a.basis.split())[:400])  # said as a rule in force: ask once for careful words
                     continue
-                if firm: a.basis = firm.basis
+                if firm and getattr(firm, "basis", ""): a.basis = firm.basis
+                if not firm and (decided := as_rule(a, docs, passages)):
+                    firm = a; nudge += answer.REASONS_ONLY.format(decided=decided)
+                    if line := answer.printed_sanction([d.page_content for d in docs if answer._REASON.search(d.page_content)]): nudge += answer.REASON_PENALTY.format(line=answer._calm(line))  # a reason said as a rule: ask once for what was decided
+                    continue
                 if docs and not overview and not split and (line := answer.false_split(a, q, [d.page_content for d in docs])):
                     split = True; nudge += answer.NO_SPLIT.format(line=line)  # one more try, only when a fee is split by a case the line does not name
                     continue

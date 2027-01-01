@@ -80,7 +80,7 @@ REPLY = {'answer': 'Fictional answer.', 'language': 'english', 'status': 'answer
 def host(fake, bot=None):
     """One 'host computer' running the gateway in stateless mode."""
     if bot is None:
-        bot = MagicMock(); bot.starters.return_value = []; bot.ask.return_value = dict(REPLY)
+        bot = MagicMock(); bot.starters.return_value = []; bot.cards.return_value = []; bot.ask.return_value = dict(REPLY)
     return MobileChat(None, b'', bot,
         resident_store_factory=lambda token: SupabaseSessionStore(BASE, 'sb_publishable_test', token, opener=fake))
 
@@ -199,7 +199,7 @@ class StatelessGatewayTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 503)
 
     def test_the_bot_reads_as_the_resident(self):
-        bot = MagicMock(); bot.starters.return_value = []; bot.ask.return_value = dict(REPLY)
+        bot = MagicMock(); bot.starters.return_value = []; bot.cards.return_value = []; bot.ask.return_value = dict(REPLY)
         base, token = self.start(host(self.fake, bot)), 'token-resident-a-0001'
         session = self.send(base, '/api/session', {}, token)['session_id']
         self.send(base, '/api/chat', {'session_id': session, 'query': 'Barangay clearance'}, token)

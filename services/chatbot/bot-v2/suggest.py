@@ -72,7 +72,7 @@ def _patient(work, *args):
 
 def _version(pool):
     parts = sorted(f"{d.metadata.get('source')}|{d.page_content}" for d in pool)
-    return hashlib.sha256((config.CHAT_MODEL + "\n".join(parts)).encode()).hexdigest()
+    return hashlib.sha256((config.CHAT_MODEL + answer.BINDING.pattern + answer.REASONS_ONLY + answer.REASON_PENALTY + "\n".join(parts)).encode()).hexdigest()
 
 
 def current():

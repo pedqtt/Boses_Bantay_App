@@ -108,6 +108,10 @@ def decisions(docs):
     return out
 
 
+# An answer with these words already told it, so it is not offered again.
+_TOLD = {"what": r"hinihikayat|layunin|encourag|\baims?\b|pakiusap|\brequests?\b", "why": r"\bdahilan\b|\breasons\b"}
+
+
 def _decision_buttons(found, asked, answer, lang, history):
     """The buttons of a resolution, when the answer came from that document alone."""
     source = answer.partition("\n\nSource: ")[2]
@@ -117,7 +121,9 @@ def _decision_buttons(found, asked, answer, lang, history):
     questions = [asked] + [m["content"] for m in history if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str)]
     number = one["name"].split()[-1]
     questions = [q for q in questions if q == asked or number in q]
-    return [DECIDE[lang][k].format(one["name"]) for k in one["kinds"] if not any(re.search(_DECIDED[k][1], q, re.I) for q in questions)]
+    told = answer.partition("\n\nSource: ")[0]
+    return [DECIDE[lang][k].format(one["name"]) for k in one["kinds"] if not any(re.search(_DECIDED[k][1], q, re.I) for q in questions)
+            and not (k in _TOLD and re.search(_TOLD[k], told, re.I))]
 
 
 def about(services, *texts):

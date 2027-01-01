@@ -77,7 +77,7 @@ class BotClient:
         about = body.get('about') if isinstance(body.get('about'), dict) else None
         rate = body.get('id') if isinstance(body.get('id'), str) else ''
         return {**({'about': about} if about else {}), **({'rate_id': rate} if rate else {}), 'answer': text, 'status': 'answer', 'retryable': False, 'language': 'tagalog' if tagalog else 'english',
-                'current_step': 'answer', 'suggestions': [],
+                'current_step': 'answer', 'suggestions': [s for s in body.get('suggestions') or [] if isinstance(s, str)][:3],
                 'sources': [{'id': number, 'documentTitle': str(s.get('document', '')), 'section': ('pahina ' if tagalog else 'page ') + str(s.get('page', '')),
                              'excerpt': re.sub(r'^\[[^\]\n]*\]\s*', '', str(s.get('excerpt', '')))} for number, s in enumerate(body.get('sources') or [], 1)]}
 
@@ -105,6 +105,23 @@ class BotClient:
             return [q for q in found if isinstance(q, str)][:4] if isinstance(found, list) else []
         except Exception:
             return []
+
+    def cards(self, token=''):
+        """Document cards for the empty chat screen. An older bot has none."""
+        try:
+            found = self._post('/api/resident/cards', {}, 3, token)
+            return [c for c in found if isinstance(c, dict)][:3] if isinstance(found, list) else []
+        except Exception:
+            return []
+
+    def opened(self, key, card, token=''):
+        """The resident opened a document card in the app, so the next short question is about it. A problem just means no context."""
+        try:
+            turns = self._post('/api/resident/card', {'id': card}, 5, token)
+            if isinstance(turns, list) and len(turns) == 2 and self.history(key)[-2:] != turns:
+                self.remember(key, str(turns[0]['content']), str(turns[1]['content']))
+        except Exception:
+            pass
 
     def warm(self, tries=30, wait=3):
         """Load the models before the first question. The bot may still be starting, so try for a while."""

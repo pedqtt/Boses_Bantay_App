@@ -113,6 +113,9 @@ class MobileChat:
         starters = self.bot.starters(resident.token if resident else '')
         if starters:
             reply['starters'] = starters
+        cards = self.bot.cards(resident.token if resident else '')
+        if cards:
+            reply['cards'] = cards
         return reply
 
     def validate_session(self, token, resident=None):
@@ -137,6 +140,9 @@ class MobileChat:
         request_id = payload.get('request_id')
         if not isinstance(request_id, str) or not re.fullmatch(r'[A-Za-z0-9-]{8,64}', request_id):
             request_id = secrets.token_hex(16)  # an older app: every request is a new question
+        card = payload.get('card')  # the document card the resident opened right before typing this
+        if isinstance(card, str) and re.fullmatch(r'[a-f0-9]{16}', card):
+            self.bot.opened(token, card, resident.token if resident else '')
         key = (resident.user_id if resident else '', token, request_id)
         with self.lock:
             now = time.monotonic()

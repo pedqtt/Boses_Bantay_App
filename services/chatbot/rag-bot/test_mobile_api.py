@@ -15,7 +15,7 @@ REPLY={'answer':'Ang bayad ay ₱50.','language':'tagalog','status':'answer','so
 class MobileAPITests(unittest.TestCase):
     def setUp(self):
         self.store=MemorySessionStore()
-        self.bot=MagicMock(); self.bot.starters.return_value=['How much is a cedula?']; self.bot.ask.return_value=dict(REPLY); self.bot.ready.return_value=False
+        self.bot=MagicMock(); self.bot.starters.return_value=['How much is a cedula?']; self.bot.cards.return_value=[]; self.bot.ask.return_value=dict(REPLY); self.bot.ready.return_value=False
         self.engine=MobileChat(self.store,b'x'*32,self.bot)
 
     def test_not_helpful_needs_a_chat_and_a_real_id(self):

@@ -210,6 +210,14 @@ def document_times():
             return out
 
 
+def ranks():
+    """The documents staff ranked for the opening screen, first place first. Before the table exists there are none."""
+    r = http.get(URL + "/bot_doc_rank", headers=_reader(), timeout=8, params={"barangay": "eq." + config.BARANGAY, "select": "source", "order": "place"})
+    if r.status_code == 404: return []
+    r.raise_for_status()
+    return [x["source"] for x in r.json()]
+
+
 def rate_question(row_id, value, reason=None):
     """A resident's Like or Dislike on the answer they got, or taking it back. Only answers residents got."""
     put = lambda body: requests.patch(URL + "/bot_questions", headers=_server(), timeout=15, json=body,

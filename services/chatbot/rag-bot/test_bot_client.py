@@ -56,6 +56,12 @@ class BotClientTests(unittest.TestCase):
         BotClient(opener=opener).ask('s', 'q')
         self.assertEqual(headers, ['Bearer resident-token', None])
 
+    def test_an_opened_card_is_remembered_once(self):
+        turns = [{'role': 'user', 'content': 'Tungkol saan ang Resolution 355?'}, {'role': 'assistant', 'content': 'Tungkol sa hearings.'}]
+        client = BotClient(opener=answering(turns, []))
+        client.opened('k', 'a' * 16); client.opened('k', 'a' * 16)
+        self.assertEqual(client.history('k'), turns)
+
     def test_starters_are_optional(self):
         self.assertEqual(BotClient(opener=answering(['a?', 'b?', 1, 'c?', 'd?', 'e?'], [])).starters('t'), ['a?', 'b?', 'c?', 'd?'])
         self.assertEqual(BotClient(opener=MagicMock(side_effect=TimeoutError())).starters('t'), [])

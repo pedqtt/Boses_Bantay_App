@@ -2,13 +2,14 @@
 
 /api/resident/*  questions from the mobile app, sent by the Chatbot API after it has checked the resident's sign-in
 the rest         the Barangay Bot page of the Web Admin; every call needs a signed-in officer with the right role"""
-import os, re, threading, warnings
+import contextvars, os, re, threading, warnings
 warnings.filterwarnings("ignore")
 from fastapi import FastAPI, UploadFile, File, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 import time
-import answer, config, chat, fixes, followup, groups, ingest, known, services, similar, supa, insights, urgent, suggest
+import answer, cards, config, chat, fixes, followup, groups, ingest, known, services, similar, supa, insights, urgent, suggest
+import related
 import messages, updates
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -148,6 +149,8 @@ def logged(q, source, run, history):
         row_id = insights.record("", text, (time.time() - began) * 1000, source, flag=urgent.KINDS[danger["kind"]])  # the words are not even handed over
         return ({"text": text, "language": lang, "sources": []} if resident else text), row_id
     private = not danger["sure"]  # the model could not check it, so the words are not kept
+    card = cards.opened(q.question)  # a tap on a document card: what it is about and what can be asked
+    if card: return (card if resident else card["text"]), insights.record(q.question, card["text"], (time.time() - began) * 1000, source, smalltalk=True, typed=q.question, private=private)
     # A known answer belongs to a question that stands on its own. Any other one is made complete from the chat first.
     asked = {"question": q.question, "tagalog": chat.is_tagalog(q.question)} if ready else chat.in_context(q.question, calm)
     held = False
@@ -202,10 +205,7 @@ def next_questions(row: Row, request: Request):
     allow(request, "read")
     if row.id not in answered: return []
     question, text, tagalog, history = answered[row.id]
-    if config.SERVICE_BUTTONS:
-        pool = chain(False).pool()
-        found = services.current(pool)
-        return services.unlisted_buttons(found, text, tagalog) or services.after(found, question, text, tagalog, history, decided=services.decisions(pool))
+    if config.SERVICE_BUTTONS: return related.soon(lambda: rows_for(question, text, tagalog, history))
     return suggest.after(question, text, tagalog)
 
 @app.get("/api/buttons")
@@ -462,12 +462,23 @@ def after_fix(q: Q, request: Request):
     right = fixes.written(q.question)
     return {"text": remind(f"{right}\n\n{fixes.SOURCE}", "tl" if chat.is_tagalog(q.question) else "en") if right else None}
 
+def next_rows(q, text, row_id):
+    """The question rows under a resident's answer: the same ones Test the bot shows. Never holds the answer up: see related.soon."""
+    if not config.SERVICE_BUTTONS or row_id not in answered: return []
+    question, _, tagalog, _ = answered[row_id]
+    return related.soon(lambda: rows_for(question, text, tagalog, q.history))
+
+def rows_for(question, text, tagalog, history):
+    verified = {t["ask"]: [name] for card, name, _ in cards._ready() for t in card["topics"]}
+    return related.rows(chain(True).pool(), question, text, tagalog, history, verified)
+
 @app.post("/api/resident/chat")
 def resident_chat(q: Q, request: Request):
     supa.person.set(token_of(request))
     try:
         with suggest.asking(): out, row_id = logged(q, "resident", lambda asked: chain(True).invoke(asked), q.history[-2 * chat.FOLLOW_UP_TURNS:])
-        return {**out, "id": row_id} if row_id else out  # the id lets the app say "not helpful" about this answer
+        rows = next_rows(q, out["text"], row_id)
+        return {**out, **({"id": row_id} if row_id else {}), **({"suggestions": rows} if rows else {})}  # the id lets the app say "not helpful"
     except chat.NothingApproved: raise Refused(503, "No approved documents can be read.")
 
 class Mark(BaseModel):
@@ -489,7 +500,7 @@ def resident_ready(q: Q, request: Request):
     with suggest.asking():
         if known.danger(q.question, said_before(q.history[-2 * chat.FOLLOW_UP_TURNS:]))["kind"]: return {"ready": True}
         if chat.is_smalltalk(q.question) or followup.read(q.question, q.history) or (q.history and chat.needs_rewrite(q.question)): return {"ready": False}
-        return {"ready": bool(fixes.written(q.question) or fixes.on_hold(q.question) or known.answer(q.question, chat.is_tagalog(q.question)))}
+        return {"ready": bool(cards.opened(q.question) or fixes.written(q.question) or fixes.on_hold(q.question) or known.answer(q.question, chat.is_tagalog(q.question)))}
 
 class Received(BaseModel):
     question: str = Field(max_length=300)
@@ -504,11 +515,46 @@ def resident_corrections(sent: Answers):
     """Which of these earlier answers were corrected by staff? Nothing is written down."""
     return fixes.corrections([item.model_dump() for item in sent.answers])
 
+_opening, _refreshing = {}, set()  # what a new chat shows -> (when it was read, what was read)
+
+def at_once(name, make):
+    """What a new chat shows, without waiting: the list read last, read again in the background when it is older than 30 seconds.
+    Only the first time, or after an empty list, does anybody wait."""
+    def read():
+        try:
+            found = make()
+            if found: _opening[name] = (time.time(), found)
+            else: _opening.pop(name, None)
+            return found
+        finally: _refreshing.discard(name)
+    at, found = _opening.get(name, (0, None))
+    if not found: return read()
+    if time.time() - at > 30 and name not in _refreshing:
+        _refreshing.add(name); threading.Thread(target=contextvars.copy_context().run, args=(read,), daemon=True).start()
+    return found
+
 @app.post("/api/resident/starters")
 def resident_starters(request: Request):
     """Up to four example questions that the bot answered from the approved documents."""
     supa.person.set(token_of(request))
-    try: return suggest.examples()["questions"]
+    try: return at_once("starters", lambda: suggest.examples()["questions"])
+    except Exception: return []
+
+@app.post("/api/resident/cards")
+def resident_cards(request: Request):
+    """Up to three document cards for the opening screen. The ones not made yet are made in the background."""
+    supa.person.set(token_of(request))
+    try: return at_once("cards", cards.current)
+    except Exception: return []
+
+class Opened(BaseModel):
+    id: str = Field(pattern="^[a-f0-9]{16}$")
+
+@app.post("/api/resident/card")
+def resident_card(sent: Opened, request: Request):
+    """A resident opened a card: what the chat should remember of it. Nothing is written down."""
+    supa.person.set(token_of(request))
+    try: return cards.context(sent.id)
     except Exception: return []
 
 @app.post("/api/resident/warm")
@@ -522,7 +568,7 @@ def warm():
     """Loads the model and the library right after a start, so the first person does not wait for it."""
     try:
         urgent.check("hello"); [chain(full) for full in (True, False)]; chat.make_retriever()("barangay certificate")
-        if not TEST_COPY: suggest.examples()
+        if not TEST_COPY: suggest.examples(); cards.current()
     except Exception as error: print("could not get ready early:", type(error).__name__, flush=True)
 
 if __name__ == "__main__":
