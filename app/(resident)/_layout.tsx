@@ -127,8 +127,9 @@ function ReportFabButton({
         accessibilityRole="button"
         accessibilityLabel="Report"
         accessibilityState={accessibilityState}
-        className="items-center justify-center bg-brand"
+        className="items-center justify-center"
         style={{
+          backgroundColor: colors.primary,
           width: 52,
           height: 52,
           borderRadius: 26,
@@ -429,7 +430,7 @@ function BotFab({
 }
 
 // Screens with the blue header: the four tabs, Settings and its forms.
-const BLUE_HEADER_PATHS = ["/home", "/reports", "/directory", "/profile", "/settings", "/change-password", "/verify-id"];
+const BLUE_HEADER_PATHS = ["/home", "/reports", "/directory", "/profile", "/settings", "/change-password", "/verify-id", "/bot"];
 
 export default function ResidentLayout() {
   const { width, height } = useWindowDimensions();

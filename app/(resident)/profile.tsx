@@ -79,7 +79,7 @@ function InfoRow({ icon, label, value }: { icon: keyof typeof Ionicons.glyphMap;
   return <View style={s.infoRow}><Ionicons name={icon} size={18} color="#64748B" style={{ marginTop: 2 }} /><View style={{ flex: 1, minWidth: 0 }}><Text style={s.fieldLabel}>{label}</Text><Text selectable style={s.fieldValue}>{value}</Text></View></View>;
 }
 function SettingsRow({ icon, label, onPress, last = false }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress?: () => void; last?: boolean }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={onPress ? label : `${label}, malapit na`} accessibilityState={{ disabled: !onPress }} disabled={!onPress} onPress={onPress} android_ripple={{ color: "rgba(2,31,148,0.04)" }} style={[s.settingsRow, !last && s.settingsDivider]}>
+  return <Pressable accessibilityRole="button" accessibilityLabel={onPress ? label : `${label}, malapit na`} accessibilityState={{ disabled: !onPress }} disabled={!onPress} onPress={onPress} android_ripple={{ color: "rgba(22,80,176,0.04)" }} style={[s.settingsRow, !last && s.settingsDivider]}>
     <View style={s.settingsIcon}><Ionicons name={icon} size={20} color={onPress ? colors.primary : "#64748B"} /></View><Text style={[s.settingsLabel, onPress && { color: "#172033" }]}>{label}</Text>{onPress ? <Ionicons name="chevron-forward" size={17} color="#64748B" /> : <Text style={s.comingSoon}>Malapit na</Text>}
   </Pressable>;
 }

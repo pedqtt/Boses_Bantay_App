@@ -1,0 +1,17 @@
+@font-face{font-family:Inter;font-weight:400;src:url("file:///C:/Users/paulb/Downloads/BOSES_BANTAY/Boses_Bantay_App/node_modules/@expo-google-fonts/inter/400Regular/Inter_400Regular.ttf")}
+@font-face{font-family:Inter;font-weight:600;src:url("file:///C:/Users/paulb/Downloads/BOSES_BANTAY/Boses_Bantay_App/node_modules/@expo-google-fonts/inter/600SemiBold/Inter_600SemiBold.ttf")}
+@font-face{font-family:Inter;font-weight:700;src:url("file:///C:/Users/paulb/Downloads/BOSES_BANTAY/Boses_Bantay_App/node_modules/@expo-google-fonts/inter/700Bold/Inter_700Bold.ttf")}
+@font-face{font-family:Ion;src:url("file:///C:/Users/paulb/Downloads/BOSES_BANTAY/Boses_Bantay_App/node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/Ionicons.ttf")}
+*{box-sizing:border-box;margin:0}
+body{width:390px;height:780px;background:#F9FAFD;font-family:Inter,sans-serif;color:#172033;display:flex;flex-direction:column;overflow:hidden}
+.ic{font-family:Ion;font-style:normal;font-weight:400}
+.top{height:28px;flex:none}
+.bar{height:56px;position:relative;display:flex;align-items:center;justify-content:center;font-size:17px;font-weight:600;color:#0B1B4D;flex:none}
+.bar .ic{position:absolute;top:6px;width:44px;height:44px;display:grid;place-items:center;color:#021C84}
+.bar .l{left:8px;font-size:24px}.bar .r{right:8px;font-size:22px}
+.main{flex:1;padding:0 20px;display:flex;flex-direction:column;overflow:hidden}
+.comp{margin:0 16px 4px;background:#fff;border:1px solid #DFE5EF;border-radius:28px;padding:8px 8px 8px 16px;display:flex;align-items:center;justify-content:space-between;color:#94A3B8;font-size:15px;flex:none;min-height:62px}
+.comp.a{color:#172033}
+.send{width:40px;height:40px;border-radius:20px;background:#EEF2FB;display:grid;place-items:center;color:#94A3B8;font-size:19px}
+.send.on{background:#021C84;color:#fff}
+.f{font-size:11px;color:#94A3B8;text-align:center;padding:4px 40px 14px;flex:none;line-height:16px}

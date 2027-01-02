@@ -8,9 +8,9 @@ import { colors } from "@/lib/theme";
 
 // Depth of the header's rounded bottom edge while it is open.
 const CURVE = 14;
-const BLUE = "#021C84";
+const BLUE = "#1650B0";
 // Slim lighter-blue rim along the header's lower edge, as a quiet separation from the page.
-const BAND = "#2F55C9";
+const BAND = "#3468C4";
 const BAND_WIDTH = 3;
 
 type Props = {

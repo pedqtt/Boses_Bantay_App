@@ -4,7 +4,7 @@ import { StatusPill } from "@/components/StatusPill";
 import { isKnownReportStatus } from "@/lib/myReports";
 const softPalette: Record<string, { bg: string; fg: string }> = {
   "Under Review": { bg: "#FFF3DA", fg: "#82520A" },
-  Forwarded: { bg: "#EAF0FE", fg: "#173D92" },
+  Forwarded: { bg: "#EAF0FE", fg: "#103F8C" },
   Investigating: { bg: "#FDECEE", fg: "#A22839" },
   Resolved: { bg: "#E9F6EE", fg: "#166539" },
   "CFA Issued": { bg: "#F0EAFB", fg: "#6833A0" },

@@ -11,7 +11,7 @@ export function FilterRadioGroup<T extends string>({ title, value, options, onCh
     <View accessibilityRole="radiogroup" accessibilityLabel={title}>
       {options.map(option => {
         const selected = value === option.id;
-        return <Pressable key={option.id} accessibilityRole="radio" accessibilityLabel={option.label} accessibilityState={{ checked: selected }} onPress={() => onChange(option.id)} android_ripple={{ color: "rgba(2,31,148,0.04)" }} style={[styles.row, selected && styles.selected]}>
+        return <Pressable key={option.id} accessibilityRole="radio" accessibilityLabel={option.label} accessibilityState={{ checked: selected }} onPress={() => onChange(option.id)} android_ripple={{ color: "rgba(22,80,176,0.04)" }} style={[styles.row, selected && styles.selected]}>
           <View pointerEvents="none" accessible={false} style={[styles.radio, selected && styles.radioSelected]}>{selected && <View style={styles.dot} />}</View>
           <Text style={[styles.label, selected && styles.labelSelected]}>{option.label}</Text>
         </Pressable>;

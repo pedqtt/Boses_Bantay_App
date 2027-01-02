@@ -21,7 +21,7 @@ export function ChooseReportTypeScreen({ onSelect }: { onSelect: (type: ReportTy
   return <ScrollView style={{ flex: 1 }} contentContainerStyle={s.body} showsVerticalScrollIndicator={false}>
     <View style={s.introduction}><Text accessibilityRole="header" style={s.heading}>Ano ang inyong concern?</Text><Text style={s.subtitle}>Piliin ang uri ng report para makapagsimula.</Text></View>
     <View style={s.options}>
-      {OPTIONS.map(option => <Pressable key={option.key} onPress={() => onSelect(option.key)} accessibilityRole="button" accessibilityLabel={`${option.title}. ${option.body}`} accessibilityHint="Buksan ang form para sa uri ng report na ito" android_ripple={{ color: "rgba(2,31,148,0.04)" }} style={s.card}>
+      {OPTIONS.map(option => <Pressable key={option.key} onPress={() => onSelect(option.key)} accessibilityRole="button" accessibilityLabel={`${option.title}. ${option.body}`} accessibilityHint="Buksan ang form para sa uri ng report na ito" android_ripple={{ color: "rgba(22,80,176,0.04)" }} style={s.card}>
         <View style={s.cardContent}>
           <View style={s.titleRow}><View style={[s.icon, { backgroundColor: option.tint }]}><Ionicons name={option.icon} size={24} color={option.accent} /></View><Text style={s.title}>{option.title}</Text><View style={s.arrow}><Ionicons name="arrow-forward" size={18} color={option.accent} /></View></View>
           <Text style={s.description}>{option.body}</Text>

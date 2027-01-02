@@ -14,7 +14,7 @@ const BUILT_IN = (process.env.EXPO_PUBLIC_RAG_API_URL?.trim() || process.env.EXP
 const CACHE_MS = 5 * 60_000;
 const RETRY_DELAY_MS = 1_500;
 
-export const NO_HOST_ONLINE = "Walang naka-online na server ng Barangay-Bot ngayon. Subukan muli mamaya.";
+export const NO_HOST_ONLINE = "Walang online na bot ngayon. Subukan ulit mamaya po.";
 export const isGatewayConfigured = Boolean(BUILT_IN || isSupabaseConfigured);
 
 let cached: { url: string; at: number } | null = null;

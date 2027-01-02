@@ -11,6 +11,6 @@ export const homeStyles = StyleSheet.create({
 
   divider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: "#E3E8F0" },
   link: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 2, minHeight: 34, paddingLeft: 14, paddingRight: 9, borderRadius: 17, borderWidth: 1, borderColor: "#C9D4EC", backgroundColor: "#FFFFFF" },
-  linkText: { fontSize: 13, lineHeight: 18, fontWeight: "600", color: "#021C84" },
+  linkText: { fontSize: 13, lineHeight: 18, fontWeight: "600", color: "#1650B0" },
   metadata: { fontSize: 11, lineHeight: 18, color: "#64748B" },
 });

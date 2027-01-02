@@ -7,7 +7,7 @@ module.exports = {
       colors: {
         // Primary accent — navigation, primary actions, links. NOT used for
         // status/urgency, so "what to tap" and "what needs attention" never
-        // collide in the same color. Imperial Blue (#021C84) - the
+        // collide in the same color. Imperial Blue (#1650B0) - the
         // resident-provided reference palette, rolled out app-wide (it had
         // been scoped to bot.tsx only at first). Shades below are tints/
         // shades derived from that one hex, not independently chosen.
@@ -15,9 +15,9 @@ module.exports = {
           50: "#DCE5F7",
           100: "#BECEEE",
           outline: "#9BB1DA",
-          400: "#5065AE",
-          DEFAULT: "#021C84",
-          dark: "#01165C",
+          400: "#4F7ED0",
+          DEFAULT: "#1650B0",
+          dark: "#103F8C",
           light: "#DCE5F7",
         },
         // Reserved urgency/alert color — active incidents, urgent contacts

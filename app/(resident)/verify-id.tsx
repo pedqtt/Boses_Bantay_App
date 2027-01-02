@@ -231,7 +231,7 @@ const CONFETTI = Array.from({ length: 16 }, (_, i) => ({
   size: 5 + (i % 3) * 2,
   round: i % 2 === 0,
   spin: (i % 2 ? 1 : -1) * (180 + i * 20),
-  color: ["#021C84", "#5065AE", "#2E8B63", "#9BB1DA", "#E0A63A"][i % 5],
+  color: ["#1650B0", "#4F7ED0", "#2E8B63", "#9BB1DA", "#E0A63A"][i % 5],
 }));
 
 const s = StyleSheet.create({

@@ -169,7 +169,7 @@ const s = StyleSheet.create({
   sectionRule: { height: StyleSheet.hairlineWidth, backgroundColor: "#D9E0EC", marginBottom: 26 },
   primaryActions: { flexDirection: "row", alignItems: "stretch", gap: 14 },
   primaryTile: { flex: 1, minWidth: 0, minHeight: 140, padding: 18, borderRadius: 22, justifyContent: "space-between", borderWidth: 1, overflow: "hidden" },
-  blotterTile: { backgroundColor: "#021C84", borderColor: "#021C84" },
+  blotterTile: { backgroundColor: "#1650B0", borderColor: "#1650B0" },
   serviceTile: { backgroundColor: "#FFFFFF", borderColor: "#DFE5EF" },
   tileTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   blotterTileIcon: { width: 40, height: 40, borderRadius: 20, backgroundColor: "rgba(255,255,255,0.16)", alignItems: "center", justifyContent: "center" },

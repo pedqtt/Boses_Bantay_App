@@ -41,7 +41,7 @@ export function BrandSplash({ ready = false, destination = "auth", onGone }: { r
   // (The boot request is already counted in lib/edge-to-edge; release it on
   // unmount. The window colour is also blue so neither bar can flash white.)
   useEffect(() => {
-    SystemUI.setBackgroundColorAsync("#021C84").catch(() => {});
+    SystemUI.setBackgroundColorAsync("#1650B0").catch(() => {});
     return () => {
       setBarsTranslucent(false);
       SystemUI.setBackgroundColorAsync("#FFFFFF").catch(() => {});
@@ -97,7 +97,7 @@ export function BrandSplash({ ready = false, destination = "auth", onGone }: { r
     <View pointerEvents={ready ? "none" : "auto"} style={StyleSheet.absoluteFill as object}>
       <StatusBar style="light" />
       {/* Blue backdrop dissolves; the logos sit above it and keep going */}
-      <Animated.View style={{ ...(StyleSheet.absoluteFill as object), backgroundColor: "#021C84", opacity: backdrop }} />
+      <Animated.View style={{ ...(StyleSheet.absoluteFill as object), backgroundColor: "#1650B0", opacity: backdrop }} />
       <Animated.View
         accessible
         accessibilityLabel="Boses Bantay, Barangay Milagrosa"

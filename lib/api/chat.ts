@@ -33,7 +33,7 @@ export const CHAT_CATEGORIES = menu.categories.map((category) => ({
 
 // Legacy shared key: optional. Stateless hosts authenticate the signed-in resident instead.
 // The gateway address itself is read at run time (lib/api/gatewayUrl.ts).
-const NO_ANSWER = "Mahina ang koneksyon o hindi sumasagot ang Barangay-Bot. Pakisubukan muli.";
+const NO_ANSWER = "Mahina ang connection o hindi sumasagot ang bot. Subukan ulit po.";
 const legacyKey = () => process.env.EXPO_PUBLIC_RAG_API_KEY?.trim() || "";
 
 async function request(url: string, key: string, path: string, payload: object, timeoutMs = 180_000): Promise<any> {
@@ -48,28 +48,46 @@ async function request(url: string, key: string, path: string, payload: object, 
     const body = await response.json().catch(() => null);
     if (!response.ok && !(response.status === 503 && typeof body?.answer === "string")) {
       if (response.status === 401) throw new Error(typeof body?.answer === "string" ? body.answer : SIGN_IN_AGAIN);
-      if (response.status === 404) throw new Error("Hindi available ang chat endpoint. Pakisuri ang server URL.");
-      throw new Error(typeof body?.answer === "string" ? body.answer : "Hindi available ang Barangay-Bot ngayon. Subukan muli.");
+      if (response.status === 404) throw new Error("Hindi available ang chat ngayon. Subukan ulit po.");
+      throw new Error(typeof body?.answer === "string" ? body.answer : "Hindi available ang bot ngayon. Subukan ulit po.");
     }
     return body;
   } catch (error) {
     // Opening a chat session is safe to repeat, so a stuck connection gets a second try.
     if (controller.signal.aborted) throw new RetryableGatewayError(NO_ANSWER);
-    if (error instanceof TypeError) throw new RetryableGatewayError("Hindi makakonekta sa Barangay-Bot. Pakisuri ang internet at server.");
+    if (error instanceof TypeError) throw new RetryableGatewayError("Hindi makakonekta sa bot. I-check po ang internet.");
     throw error;
   } finally { clearTimeout(timer); }
 }
 
-export async function openBotSession(): Promise<{ sessionId: string; starters: string[] }> {
+/** One approved document on the opening screen. `ask` is what is sent as the resident's message when the card is tapped;
+ *  each topic does the same with its own `ask`. An older bot sends no cards, and then nothing is shown for them. */
+export type StarterCard = { id: string; title: string; summary?: string; ask: string; topics: { label: string; ask: string }[] };
+
+function readCards(value: unknown): StarterCard[] {
+  if (!Array.isArray(value)) return [];
+  const text = (item: unknown, max: number) => typeof item === "string" && item.trim() && item.length <= max ? item.trim() : null;
+  return value.flatMap((raw: any): StarterCard[] => {
+    const id = text(raw?.id, 80), title = text(raw?.title, 80), ask = text(raw?.ask, 160);
+    if (!id || !title || !ask) return [];
+    const topics = (Array.isArray(raw.topics) ? raw.topics : []).flatMap((topic: any) => {
+      const label = text(topic?.label, 40), topicAsk = text(topic?.ask, 160);
+      return label && topicAsk ? [{ label, ask: topicAsk }] : [];
+    }).slice(0, 3);
+    return [{ id, title, summary: text(raw.summary, 90) ?? undefined, ask, topics }];
+  }).slice(0, 3);
+}
+
+export async function openBotSession(): Promise<{ sessionId: string; starters: string[]; cards: StarterCard[] }> {
   const body = await withGatewayRetry((url) => request(url, legacyKey(), "/api/session", {}, 20_000));
   if (typeof body?.session_id !== "string" || !/^[a-f0-9]{32}\.[a-f0-9]{64}$/.test(body.session_id)) {
-    throw new Error("Hindi makagawa ng chat session. Subukan muli.");
+    throw new Error("Hindi makapagsimula ng chat. Subukan ulit po.");
   }
   // Real example questions taken from the published documents. Older servers send none; the app then shows its built-in list.
   const starters: string[] = Array.isArray(body.starters) ? [...new Set<string>(body.starters.filter(
     (item: unknown): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 160
   ))].slice(0, 4) : [];
-  return { sessionId: body.session_id, starters };
+  return { sessionId: body.session_id, starters, cards: readCards(body.cards) };
 }
 
 /** Which of these earlier answers did the barangay correct? An older server does not know this, and then nothing is shown. */
@@ -90,7 +108,7 @@ export type Rating = "up" | "down" | null;
 /** Like or Dislike on an answer of this chat, or taking it back. The barangay sees the question, never who asked. */
 export async function rateAnswer(sessionId: string, id: string, rating: Rating, reason?: string): Promise<void> {
   const body = await withGatewayRetry((url) => request(url, legacyKey(), "/api/rate", { session_id: sessionId, id, not_helpful: rating === "down", helpful: rating === "up", reason }, 20_000));
-  if (!body?.ok) throw new Error("Hindi naipadala. Subukan muli.");
+  if (!body?.ok) throw new Error("Hindi naipadala. Subukan ulit po.");
 }
 
 export async function createBotSession(): Promise<string> {
@@ -103,7 +121,7 @@ const SILENCE_MS = 20_000;
 export type ChatStreamEvent = { type: "delta"; text: string } | { type: "reset" };
 
 function parseBotMessage(text: string, body: any): ChatMessage {
-  if (typeof body?.answer !== "string" || !body.answer.trim()) throw new Error("Walang valid na sagot mula sa Barangay-Bot server. Subukan muli.");
+  if (typeof body?.answer !== "string" || !body.answer.trim()) throw new Error("Walang sagot na natanggap. Subukan ulit po.");
   const sourceList = body.sources ?? body.citations;
   const citations = Array.isArray(sourceList) ? sourceList.filter(
     (item: any) => typeof item?.documentTitle === "string" && typeof item?.section === "string"
@@ -135,11 +153,12 @@ export async function sendBotMessage(
   text: string,
   sessionId: string,
   onStreamEvent?: (event: ChatStreamEvent) => void,
+  card?: string, // the document the resident opened on the opening page; sent with the first typed question only
 ): Promise<ChatMessage> {
   const authHeaders = await gatewayHeaders(legacyKey());
   // Both tries carry the same id, so the server continues the first question instead of answering it twice.
   const requestId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12).padEnd(10, "0")}`;
-  return withGatewayRetry((url) => streamOnce(url, authHeaders, text, sessionId, requestId, onStreamEvent));
+  return withGatewayRetry((url) => streamOnce(url, authHeaders, text, sessionId, requestId, onStreamEvent, card));
 }
 
 function streamOnce(
@@ -149,6 +168,7 @@ function streamOnce(
   sessionId: string,
   requestId: string,
   onStreamEvent?: (event: ChatStreamEvent) => void,
+  card?: string,
 ): Promise<ChatMessage> {
   const xhr = new XMLHttpRequest();
   const timeoutMs = 180_000;
@@ -192,7 +212,7 @@ function streamOnce(
           } else if (event.type === "done") {
             result = event.result;
           } else if (event.type === "error") {
-            streamFailure = typeof event.result?.answer === "string" ? event.result.answer : "Hindi available ang Barangay-Bot ngayon. Subukan muli.";
+            streamFailure = typeof event.result?.answer === "string" ? event.result.answer : "Hindi available ang bot ngayon. Subukan ulit po.";
           }
         } catch {
           // Ignore an incomplete or malformed frame; a complete final frame is required.
@@ -214,21 +234,21 @@ function streamOnce(
       }
       consume();
       if (xhr.status === 401) return fail(streamFailure || SIGN_IN_AGAIN);
-      if (xhr.status === 404) return fail("Hindi available ang chat endpoint. Pakisuri ang server URL.");
-      if (xhr.status < 200 || xhr.status >= 300) return fail(streamFailure || "Hindi available ang Barangay-Bot ngayon. Subukan muli.");
+      if (xhr.status === 404) return fail("Hindi available ang chat ngayon. Subukan ulit po.");
+      if (xhr.status < 200 || xhr.status >= 300) return fail(streamFailure || "Hindi available ang bot ngayon. Subukan ulit po.");
       if (streamFailure) return fail(streamFailure);
       if (!result && !shown) return failConnection(NO_ANSWER); // cut off before the answer
-      if (!result) return fail("Walang valid na sagot mula sa Barangay-Bot server. Subukan muli.");
+      if (!result) return fail("Walang sagot na natanggap. Subukan ulit po.");
       try { resolve(parseBotMessage(text, result)); }
       catch (error) { reject(error); }
     };
     xhr.onerror = () => {
-      const message = "Hindi makakonekta sa Barangay-Bot. Pakisuri ang internet at server.";
+      const message = "Hindi makakonekta sa bot. I-check po ang internet.";
       failConnection(message);
     };
-    xhr.ontimeout = () => fail("Matagal sumagot ang Barangay-Bot. Subukan muli.");
-    xhr.onabort = () => fail("Hindi natapos ang request sa Barangay-Bot. Subukan muli.");
+    xhr.ontimeout = () => fail("Matagal sumagot ang bot. Subukan ulit po.");
+    xhr.onabort = () => fail("Hindi natapos ang tanong. Subukan ulit po.");
     expectSignal(FIRST_SIGNAL_MS);
-    xhr.send(JSON.stringify({ query: text.trim(), session_id: sessionId, request_id: requestId }));
+    xhr.send(JSON.stringify({ query: text.trim(), session_id: sessionId, request_id: requestId, ...(card ? { card } : {}) }));
   });
 }

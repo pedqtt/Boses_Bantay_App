@@ -1,7 +1,7 @@
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
 /** Shown when a gateway rejects the request because the login is missing or expired. */
-export const SIGN_IN_AGAIN = "Mag-sign in muli para magamit ang Barangay-Bot.";
+export const SIGN_IN_AGAIN = "Mag-sign in ulit po para magamit ang bot.";
 
 /**
  * Headers for the Barangay-Bot chat and speech gateway.

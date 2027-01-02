@@ -21,7 +21,7 @@ export function ReportListCard({ report }: { report: AccountReport }) {
     accessibilityLabel={"Buksan " + report.category + ", " + report.referenceNo + ", " + report.status}
     accessibilityHint="Buksan ang buong detalye at kasalukuyang hakbang ng report."
     onPress={() => router.push({ pathname: "/(resident)/report-detail", params: { id: report.id, source: report.source } })}
-    android_ripple={{ color: "rgba(2,31,148,0.04)" }} className="active:opacity-90" style={styles.card}>
+    android_ripple={{ color: "rgba(22,80,176,0.04)" }} className="active:opacity-90" style={styles.card}>
     <View style={styles.content}>
       <View style={styles.header}>
         <Text style={[styles.kind, { color: meta.fg }]}>{report.kind === "blotter" ? "Blotter report" : "Service complaint"}</Text>

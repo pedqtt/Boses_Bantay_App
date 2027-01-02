@@ -63,16 +63,16 @@ export const typography = {
 // brand block for the full shade ramp derived from #021F94. Started scoped
 // to bot.tsx only, then applied app-wide at the resident's request.
 export const colors = {
-  primary: "#021C84", // brand.DEFAULT - Imperial Blue
+  primary: "#1650B0", // brand.DEFAULT - Imperial Blue
   onPrimary: "#FFFFFF",
   primaryContainer: "#DCE5F7", // brand.50 / brand.light
-  onPrimaryContainer: "#011760", // brand.dark
+  onPrimaryContainer: "#103F8C", // brand.dark
   // A lighter step of primary for filled buttons/surfaces that don't need
   // (or don't want) the full DEFAULT navy's weight - directory.tsx's call
   // action was the first place `primary` at full strength read as too
   // heavy for a button meant to be tapped often, not a one-off emphasis
   // color. White text still clears WCAG AA on this (~4.85:1).
-  primaryMuted: "#5065AE", // brand.400
+  primaryMuted: "#4F7ED0", // brand.400
   residentBackground: "#F9FAFD", // Near-white blue-gray background for resident modules.
   residentTint: "#DCE5F7", // Deeper accent fill for resident options and supporting controls.
   residentSelected: "#CCDAF4", // Selected controls need more emphasis than supporting fills.

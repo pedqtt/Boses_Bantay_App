@@ -210,7 +210,7 @@ export default function LoginScreen() {
                 accessibilityLabel={showPassword ? "Itago ang password" : "Ipakita ang password"}
                 style={{ minHeight: 48, minWidth: 64, paddingLeft: 12, alignItems: "flex-end", justifyContent: "center" }}
               >
-                <Text style={{ fontSize: 13, fontWeight: "600", color: "#021C84" }}>{showPassword ? "Itago" : "Ipakita"}</Text>
+                <Text style={{ fontSize: 13, fontWeight: "600", color: "#1650B0" }}>{showPassword ? "Itago" : "Ipakita"}</Text>
               </Pressable>
             </View>
             {passwordError ? <Text className="text-[13px] text-alert mt-1.5">{passwordError}</Text> : null}
@@ -234,7 +234,7 @@ export default function LoginScreen() {
             // Concrete style object: a function-style prop gets dropped by NativeWind's
             // Pressable wrapper, which left white text on no background (invisible button).
             style={{
-              backgroundColor: loading ? "#4A5FA8" : "#021C84",
+              backgroundColor: loading ? "#7FA6E8" : "#1650B0",
               opacity: loginPressed ? 0.92 : 1,
               borderRadius: 14,
               minHeight: 54,

@@ -38,7 +38,7 @@ export function SubScreen({ title, onBack, bottomPadding, keyboardAware = false,
 
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.residentBackground },
-  header: { backgroundColor: "#021C84" },
+  header: { backgroundColor: "#1650B0" },
   // Same height as the tab headers when they are folded.
   bar: { minHeight: 66, flexDirection: "row", alignItems: "center", paddingHorizontal: 56, paddingTop: 10, paddingBottom: 12 },
   back: { position: "absolute", left: 8, top: 10, width: 44, height: 44, alignItems: "center", justifyContent: "center" },

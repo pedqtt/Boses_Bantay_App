@@ -115,14 +115,14 @@ function ContactSection({ title, count, children }: { title: string; count: numb
 const st = StyleSheet.create({
   // Flat until in use, then outlined in navy.
   search: { flexDirection: "row", alignItems: "center", minHeight: 46, paddingLeft: 14, paddingRight: 2, borderRadius: 14, borderWidth: 1.5, borderColor: "#E3E8F2", backgroundColor: "#FFFFFF" },
-  searchOn: { borderColor: "#021C84" },
+  searchOn: { borderColor: "#1650B0" },
   clear: { padding: 10 },
   input: { flex: 1, fontSize: 14, color: colors.onSurface, paddingHorizontal: 10, paddingVertical: 8 },
   filters: { flexDirection: "row", marginTop: 10, marginBottom: 14, padding: TRACK_PADDING, borderRadius: 14, backgroundColor: "#ECEFF6" },
   thumb: { position: "absolute", top: TRACK_PADDING, bottom: TRACK_PADDING, left: TRACK_PADDING, borderRadius: 11, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#DDE3EF" },
   filter: { flex: 1, minHeight: 34, alignItems: "center", justifyContent: "center" },
   filterText: { fontSize: 13, lineHeight: 18, fontWeight: "500", color: "#64748B" },
-  filterTextOn: { fontWeight: "700", color: "#021C84" },
+  filterTextOn: { fontWeight: "700", color: "#1650B0" },
   section: { marginBottom: 20 },
   rule: { height: StyleSheet.hairlineWidth, backgroundColor: "#D9E0EC", marginBottom: 20 },
   heading: { ...homeStyles.sectionHeading, marginBottom: 8, minHeight: 0 },

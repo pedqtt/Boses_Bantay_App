@@ -163,7 +163,7 @@ function AuthHeader({ logoL, logoR, divider, caption, scrollY }: HeaderAnim & { 
     ],
   });
   return (
-    <View style={{ position: "absolute", top: 0, left: 0, right: 0, height: insets.top + HEADER_FULL, backgroundColor: "#021C84" }}>
+    <View style={{ position: "absolute", top: 0, left: 0, right: 0, height: insets.top + HEADER_FULL, backgroundColor: "#1650B0" }}>
       {/* One row holds back arrow + logos: vertical alignment comes from the
           layout itself (alignItems: center), so they are always level. The
           whole row glides up on scroll; only the logo group shrinks. */}
@@ -267,7 +267,7 @@ export function AuthChrome({ children }: { children: ReactNode }) {
 
 
   return (
-    <View style={{ flex: 1, backgroundColor: "#021C84", overflow: "hidden" }}>
+    <View style={{ flex: 1, backgroundColor: "#1650B0", overflow: "hidden" }}>
       <StatusBar style="light" />
       <AuthHeader logoL={logoL} logoR={logoR} divider={divider} caption={caption} scrollY={scrollY} />
       <Animated.View
@@ -355,7 +355,7 @@ export function AuthBackButton(_: { onPress: () => void }) {
 }
 export const authStyles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.residentBackground },
-  logoHeader: { backgroundColor: "#021C84", paddingBottom: 56, paddingHorizontal: 24, alignItems: "center" },
+  logoHeader: { backgroundColor: "#1650B0", paddingBottom: 56, paddingHorizontal: 24, alignItems: "center" },
   logoRow: { flexDirection: "row", alignItems: "center", gap: 22 },
   logoDivider: { width: 1, height: 36, backgroundColor: "rgba(255,255,255,0.35)" },
   sheet: { flex: 1, marginTop: -28, backgroundColor: "#FFFFFF", borderTopLeftRadius: 32, borderTopRightRadius: 32, overflow: "hidden" },
