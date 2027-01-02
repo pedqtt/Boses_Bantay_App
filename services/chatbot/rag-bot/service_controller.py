@@ -164,7 +164,7 @@ class ServiceController:
             Service('api','Chatbot API','Chat and voice gateway for the mobile app',8503,'http://127.0.0.1:8503/health'),
             Service('ngrok','Ngrok tunnel','Public HTTPS access to this laptop gateway',4040,'http://127.0.0.1:4040/api/tunnels'),
             Service('whisper','Whisper','Audio transcription worker',voice.port or 8000,'http://127.0.0.1:'+str(voice.port or 8000)+'/health'),
-            Service('ollama','Ollama','Local AI models for chat and report helpers',ollama.port or 11434,(env.get('OLLAMA_HOST') or 'http://localhost:11434').rstrip('/')+'/api/tags'),
+            Service('ollama','Ollama','Runs the chat and search models',ollama.port or 11434,(env.get('OLLAMA_HOST') or 'http://localhost:11434').rstrip('/')+'/api/tags'),
             Service('botv2','Barangay Bot','Answers residents and keeps the documents',8765,'http://127.0.0.1:8765/api/config'),
         ]
 
@@ -339,7 +339,8 @@ class ServiceController:
         if service.id == 'botv2':  # also the older separate copy (langchain-rag), so an update can replace it
             return name in {'python.exe','pythonw.exe'} and bool(re.search(r'/(?:bot-v2|langchain-rag)/(?:start|app)\.py\b',command))
         if service.id == 'launcher':
-            return name in {'python.exe','pythonw.exe'} and normalized(BACKEND) in command and bool(re.search(r'\b(?:start_all|pilot_keeper)\.py\b',command))
+            # The pilot launcher starts the keeper with a relative file name, so its command line has no folder path.
+            return name in {'python.exe','pythonw.exe'} and bool(re.search(r'\bpilot_keeper\.py\b',command) or (normalized(BACKEND) in command and re.search(r'\bstart_all\.py\b',command)))
         if service.id == 'whisper':
             env = self.settings()
             directory = Path(env.get('WHISPER_SERVICE_DIR') or PROJECT.parent/'whisper-server')
@@ -451,11 +452,8 @@ class ServiceController:
                 cwd, python = voice_settings(settings)
                 arguments = [str(python),'-m','uvicorn','app:app','--host','127.0.0.1','--port',str(service.port)]
                 env['WHISPER_API_KEY'] = settings.get('VOICE_UPSTREAM_API_KEY') or key
-                env['OLLAMA_MODEL'] = settings.get('VOICE_LLM_MODEL') or 'qwen3:8b'
-                env['OLLAMA_KEEP_ALIVE'] = settings.get('CHAT_KEEP_ALIVE') or '20m'
                 env['HF_HUB_OFFLINE'] = '1'
                 if settings.get('HF_HOME'): env['HF_HOME'] = settings['HF_HOME']
-                if settings.get('OLLAMA_HOST'): env['OLLAMA_URL'] = settings['OLLAMA_HOST']
                 for k in ['WHISPER_MODEL','WHISPER_DEVICE','WHISPER_COMPUTE_TYPE','WHISPER_LANGUAGE']:
                     if settings.get(k): env[k] = settings[k]
             elif service_id == 'botv2':

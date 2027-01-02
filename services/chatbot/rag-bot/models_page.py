@@ -1,22 +1,14 @@
-"""The "Models" page: one tab per feature, with install, use and delete on each model."""
+"""The "Models" page: the few models Boses Bantay needs, with one button to install what is missing."""
 import shutil
 import threading
-import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 import model_manager as models
 import model_worker as worker
 import ui_kit as kit
-from shared_config import shared_env_path
 
-TABS = {'chatbot': 'Chatbot', 'voice': 'Voice reports', 'assistant': 'Report assistant'}
 COLUMN_WIDTHS = (0, 108, 130, 124)  # model, size, status, actions
-CHAT_NOTES = {'gemma4:e4b': 'Default, tested', 'gemma4:e2b': 'Uses less memory', 'qwen3:8b': 'Alibaba, medium', 'qwen3:4b': 'Alibaba, small', 'gemma3:4b': 'Google, compact',
-              'llama3.2:3b': 'Meta, lightweight', 'phi4-mini': 'Microsoft, lightweight',
-              'qwen2.5:3b-instruct-q4_K_M': 'For low-spec computers'}
-SPEECH_NOTES = {'tiny': 'Fastest, lowest accuracy', 'base': 'Very light', 'small': 'For computers without NVIDIA',
-                'medium': 'Balanced', 'large-v3': 'Highest accuracy'}
 
 
 class ModelsPage:
@@ -24,27 +16,18 @@ class ModelsPage:
         self.window, self.controller = window, controller
         self.installed, self.active, self.speech, self.services = None, {}, {}, {}
         self.loading, self.job, self.cancel = False, None, threading.Event()
-        self.custom = tk.StringVar()
-        self.feature, self.filter = 'chatbot', 'all'
         self.started_ollama, self.footer_text = False, ''
-        self.expanded = False
         self.free = 0
         self.busy_key, self.busy_word, self.busy_text, self.row_pill = None, '', '', None
         self.busy_name, self.queued = '', set()  # queued: every model in the running download
-        self.add_button, self.drawn = None, None
+        self.drawn = None
         self.result, self.result_job = None, None  # (words, colour, retry) after a task
         self.downloading, self.follow_job = False, None  # a download runs in its own process
-        self.custom.trace_add('write', lambda *_: self._check_custom())
         self._build(parent)
         self.window.after(300, self.resume)
 
     # ------------------------------------------------------------------ layout
     def _build(self, parent):
-        top = tk.Frame(parent, bg=kit.BG)
-        top.pack(fill='x', pady=(0, kit.GAP))
-        self.tabs = kit.Segments(top, TABS, self.open_feature)
-        self.tabs.pack(side='left')
-
         self.progress_card = tk.Frame(parent, bg=kit.BG)
         _, body = kit.panel(self.progress_card)
         line = tk.Frame(body, bg=kit.WHITE)
@@ -61,15 +44,11 @@ class ModelsPage:
         self.tables.pack(fill='x')
         tk.Label(self.tables, text='Reading models...', bg=kit.BG, fg=kit.MUTED, font=(kit.FONT, 11)).pack(anchor='w')
 
-    def open_feature(self, key):
-        self.feature = key
-        self.tabs.select(key)
-        if self.active:
-            self._draw()
-
-    def set_filter(self, value):
-        self.filter = value
-        self._draw()
+    def _required(self):
+        """(kind, name, note) of the models this computer needs."""
+        return [('language', self.active['chat'], 'Writes the chat replies'),
+                ('language', self.active['embedding'], 'Finds passages in the documents'),
+                ('speech', self.active['speech'], 'Turns voice reports into text')]
 
     def _missing(self):
         """(kind, name, GB) of every required model that is not on this computer."""
@@ -105,102 +84,78 @@ class ModelsPage:
         if self.job:
             button.configure(state='disabled')
 
-    def _section(self, title, tag, guide, about=''):
+    def _section(self, title, tag, about=''):
         """A panel listing models; returns the frame its rows go in."""
-        head, body = kit.panel(self.view, title, tag, guide)
+        head, body = kit.panel(self.view, title, tag)
         tk.Label(head, text=about, bg=kit.HEAD, fg=kit.MUTED, font=(kit.FONT, 11)).pack(side='right')
         table = tk.Frame(body, bg=kit.WHITE)
         table.pack(fill='x')
         table.columnconfigure(0, weight=1)
         for column, width in enumerate(COLUMN_WIDTHS):
             table.columnconfigure(column, minsize=width)
-        table.rows = table.hidden = 0
+        table.rows = 0
         self.sections.append(table)
         return table
-
-    def toggle_choices(self):
-        self.expanded = not self.expanded
-        self._draw()
 
     def _has(self, name):
         return any(models.same_model(name, m['name']) for m in self.installed or [])
 
-    def _row(self, table, name, detail, size, installed, used, install=None, use=None, delete=None, unknown=False,
-             key=None):
-        """One model. unknown = Ollama is stopped, so whether it is installed cannot be told.
-        delete=None means the model is in use and cannot be removed."""
-        busy = self.job is not None and key == self.busy_key
-        queued = self.downloading and not busy and key in self.queued
-        if not installed and not used and not busy and not queued:  # other choices stay folded away until asked for
-            table.hidden += 1
-            if not self.expanded:
-                return
+    def _row(self, table, name, detail, size, status, action=None):
+        """One model: name and what it does, size, a status pill and at most one button."""
         row = table.rows * 2
         table.rows += 1
         if row:  # a divider between rows, none under the last
-            tk.Frame(table, bg=kit.LINE, height=1).grid(row=row - 1, column=0, columnspan=4, sticky='ew',padx=kit.PAD)
+            tk.Frame(table, bg=kit.LINE, height=1).grid(row=row - 1, column=0, columnspan=4, sticky='ew', padx=kit.PAD)
         names = tk.Frame(table, bg=kit.WHITE)
         names.grid(row=row, column=0, sticky='w', padx=(kit.PAD, 0), pady=7)
         tk.Label(names, text=name, bg=kit.WHITE, fg=kit.TEXT, font=(kit.SEMI, 12)).pack(anchor='w')
         tk.Label(names, text=detail, bg=kit.WHITE, fg=kit.MUTED, font=(kit.FONT, 10)).pack(anchor='w')
         tk.Label(table, text=size, bg=kit.WHITE, fg=kit.MUTED, font=(kit.FONT, 11)).grid(row=row, column=1)
-        status = ('Unknown', kit.MUTED) if unknown else ('Active', kit.GREEN) if used and installed else \
-                 ('Installed', kit.MUTED) if installed else ('Missing', kit.AMBER) if used else ('Not installed', kit.FAINT)
-        if busy:
-            status = (self.busy_text or self.busy_word, kit.BLUE)
-        elif queued:
-            status = ('Queued', kit.BLUE)
         pill = kit.pill(table, *status)
         pill.grid(row=row, column=2)
         actions = tk.Frame(table, bg=kit.WHITE)
         actions.grid(row=row, column=3)
-        if busy:  # progress and Cancel stay on the model being worked on
-            self.row_pill = pill
-            if self.busy_word == 'Installing':
-                kit.Button(actions, 'Cancel', self.stop_current).pack()
-            return
-        if unknown or queued:  # already on its way: nothing to press
-            return
-        choices = [('Use', use, False) if installed and not used else None,
-                   ('Delete', delete, True) if installed and delete else None,
-                   ('Install', install, False) if not installed else None]
-        choices = [choice for choice in choices if choice]
-        if choices:  # one menu per row; rows with nothing to do stay empty
-            menu = kit.MenuButton(actions, choices)
-            menu.model = name
-            menu.pack()
+        if action:
+            button = kit.Button(actions, action[0], action[1], 'quiet-danger' if action[0] == 'Delete' else 'quiet', height=26)
+            button.pack()
             if self.job:
-                menu.set_enabled(False)
-
-    def _language_row(self, table, role, name, detail, switchable=True):
-        """A row for an Ollama model in the given role."""
-        match = next((m for m in self.installed or [] if models.same_model(m['name'], name)), None)
-        estimate = models.size_of(name)
-        size = f'{match["size"] / 1e9:.1f} GB' if match else (f'{estimate} GB' if estimate else '')
-        protected = self._in_use(name)
-        self._row(table, name, detail, size, bool(match), models.same_model(name, self.active[role]),
-                  install=lambda: self.install(name), use=(lambda: self.use(role, name)) if switchable else None,
-                  delete=None if protected else lambda: self.delete(match['name']), unknown=self.installed is None,
-                  key=name)
-
-    def _in_use(self, name):
-        """True for a model the chatbot needs right now."""
-        return bool({'chat', 'embedding'} & set(models.roles_of(name, self.active)))
+                button.configure(state='disabled')
+        return pill
 
     def _draw(self):
         old = self.tables.winfo_children()
         self.view = tk.Frame(self.tables, bg=kit.BG)  # built unseen, then swapped in: no flicker
         self.row_pill = None
-        active, installed = self.active, self.installed or []
+        installed = self.installed or []
         self._result_line()
         self._notice()
         self.sections = []
-        getattr(self, '_draw_' + self.feature)(active, installed)
+        table = self._section('Required models', 'Fixed', 'Only these are used and tested')
+        for kind, name, note in self._required():
+            key = ('speech:' if kind == 'speech' else '') + name
+            here = bool(self.speech.get(name)) if kind == 'speech' else self._has(name)
+            match = next((m for m in installed if models.same_model(m['name'], name)), None) if kind == 'language' else None
+            size = f'{match["size"] / 1e9:.1f} GB' if match else f'{models.size_of(name) or "?"} GB'
+            busy = self.job is not None and key == self.busy_key
+            if busy:
+                status = (self.busy_text or self.busy_word, kit.BLUE)
+            elif self.downloading and key in self.queued:
+                status = ('Queued', kit.BLUE)
+            elif kind == 'language' and self.installed is None:
+                status = ('Unknown', kit.MUTED)
+            else:
+                status = ('Installed', kit.GREEN) if here else ('Missing', kit.AMBER)
+            pill = self._row(table, name, note, size, status)
+            if busy:
+                self.row_pill = pill
+        extra = [m for m in installed if not models.roles_of(m['name'], self.active)]
+        if extra:
+            table = self._section('Not used', 'Can be removed', 'Frees disk space')
+            for m in extra:
+                self._row(table, m['name'], 'Boses Bantay does not use this model', f'{m["size"] / 1e9:.1f} GB',
+                          ('Installed', kit.MUTED), ('Delete', lambda n=m['name']: self.delete(n)))
         for table in self.sections:
             kit.column_lines(table, (1, 2, 3))
-        hidden = sum(table.hidden for table in self.sections)
-        label = 'Hide other choices' if self.expanded else f'Show other choices ({hidden})' if hidden else 'Add another model'
-        kit.Button(self.view, label, self.toggle_choices, 'link').pack(anchor='w', pady=(0, kit.GAP))
         tk.Label(self.view, text=self.footer_text, bg=kit.BG, fg=kit.FAINT, font=(kit.FONT, 11)).pack(anchor='w', pady=(0, 4))
         for child in old:
             child.destroy()
@@ -229,61 +184,6 @@ class ModelsPage:
             self.result_job = None
         if self.active and not self.job:
             self._draw()
-
-    def _draw_chatbot(self, active, installed):
-        table = self._section('Search model', 'Required', 'search', 'Finds passages in documents')
-        self._language_row(table, 'embedding', active['embedding'], 'Fixed', switchable=False)
-        names = [n for n, _, _ in models.CHAT_CATALOG]
-        names += [m['name'] for m in installed if not any(models.same_model(m['name'], n)
-                                                          for n in names + [active['embedding']])]
-        if not any(models.same_model(active['chat'], n) for n in names):
-            names.insert(0, active['chat'])
-        table = self._section('Answer model', 'Selectable', 'answer', 'Writes chat replies')
-        for name in sorted(names, key=lambda n: (not models.same_model(n, active['chat']), not self._has(n))):
-            note = next((t for n, t in CHAT_NOTES.items() if models.same_model(n, name)), 'Added manually')
-            self._language_row(table, 'chat', name, note)
-        if self.expanded:
-            self._add_model(table)
-
-    def _draw_voice(self, active, installed):
-        table = self._section('Speech model', 'Selectable', 'speech', 'Transcribes voice reports')
-        for size, gigabytes, _ in sorted(models.SPEECH_CATALOG,
-                                         key=lambda item: (item[0] != active['speech'], not self.speech.get(item[0]))):
-            self._row(table, size, SPEECH_NOTES.get(size, ''), f'{gigabytes} GB', bool(self.speech.get(size)),
-                      size == active['speech'], install=lambda s=size: self.install_speech(s),
-                      use=lambda s=size: self.use('speech', s),
-                      delete=None if size == active['speech'] else lambda s=size: self.delete_speech(s),
-                      key='speech:' + size)
-
-    def _draw_assistant(self, active, installed):
-        table = self._section('Helper model', 'Optional', 'helper', 'Not yet used by the mobile app')
-        helpers = [m['name'] for m in installed if not models.same_model(m['name'], active['embedding'])]
-        if not any(models.same_model(active['helper'], n) for n in helpers):
-            helpers.insert(0, active['helper'])
-        for name in helpers:
-            self._language_row(table, 'helper', name, 'Shared with chatbot')
-        if self.expanded:
-            self._add_model(table)
-
-    def _add_model(self, table):
-        """The last line of a panel: install a model by name."""
-        box = table.master
-        tk.Frame(box, bg=kit.LINE, height=1).pack(fill='x')
-        add = tk.Frame(box, bg=kit.WHITE)
-        add.pack(fill='x', padx=kit.PAD, pady=12)
-        tk.Label(add, text='Add another model', bg=kit.WHITE, fg=kit.MUTED, font=(kit.FONT, 11)).pack(side='left')
-        entry = ttk.Entry(add, textvariable=self.custom, width=28)
-        entry.pack(side='left', padx=12)
-        entry.bind('<Return>', lambda _e: self.install_custom())
-        self.add_button = kit.Button(add, 'Install', self.install_custom, height=28)
-        self.add_button.pack(side='left')
-        self._check_custom()
-
-    def _check_custom(self):
-        """Install stays off until the typed name is a usable one."""
-        if self.add_button and self.add_button.winfo_exists():
-            ready = not self.job and models.valid_name(self.custom.get().strip())
-            self.add_button.configure(state='normal' if ready else 'disabled')
 
     # ------------------------------------------------------------------- state
     def host(self):
@@ -335,7 +235,6 @@ class ModelsPage:
             self.started_ollama = True
             self.start_ollama()
 
-    # ----------------------------------------------------------------- actions
     # --------------------------------------------------------------- downloads
     def stop_current(self):
         if self.downloading:
@@ -464,7 +363,7 @@ class ModelsPage:
             else:
                 words = label
                 for doing, did in (('Installing', 'Installed'), ('Deleting', 'Deleted'),
-                                   ('Switching to', 'Switched to'), ('Starting Ollama', 'Ollama started')):
+                                   ('Starting Ollama', 'Ollama started')):
                     words = words.replace(doing, did, 1)
                 self.result = ('\u2713  ' + words, kit.GREEN, None)
                 self.result_job = self.window.after(8000, self.clear_result)
@@ -477,10 +376,6 @@ class ModelsPage:
             self.refresh()
 
         threading.Thread(target=run, daemon=True).start()
-
-    def _service(self, service_id):
-        service = next(s for s in self.controller.services() if s.id == service_id)
-        return self.controller.status(service, self.controller.snapshot())['running']
 
     def _ensure_ollama(self):
         """Language models are installed and deleted through Ollama; start it if needed."""
@@ -497,14 +392,6 @@ class ModelsPage:
     def start_ollama(self):
         self._run('Starting Ollama', self._ensure_ollama)
 
-    def install_custom(self):
-        name = self.custom.get().strip()
-        if not models.valid_name(name):
-            messagebox.showinfo('Models', 'Enter a model name, for example gemma3:4b.', parent=self.window)
-            return
-        self.install(name)
-        self.custom.set('')
-
     def _room_for(self, gigabytes):
         """Refuse a download that would not fit, before it starts."""
         if not gigabytes or not self.free or gigabytes + 1 <= self.free:
@@ -513,10 +400,6 @@ class ModelsPage:
                             f'{self.free:.1f} GB is free. Delete an unused model first.', parent=self.window)
         return False
 
-    def install(self, name):
-        if not self.job and not self._has(name) and self._room_for(models.size_of(name)):
-            self._download([('language', name)])
-
     def install_needed(self):
         missing = self._missing()
         if not self.job and missing and self._room_for(sum(gigabytes for *_, gigabytes in missing)):
@@ -524,43 +407,13 @@ class ModelsPage:
 
     def delete(self, name):
         """Only offered for models nothing needs; checked again here."""
-        if self._in_use(name):
+        if models.roles_of(name, self.active):
+            return
+        if not messagebox.askyesno('Delete model', f'Delete {name} from this computer?\nBoses Bantay does not use it.', parent=self.window):
             return
         host, active = self.host(), dict(self.active)
 
         def task():
             self._ensure_ollama()
-            models.delete_model(host, name, active, force=True)
+            models.delete_model(host, name, active)
         self._run(f'Deleting {name}', task, key=name, word='Removing')
-
-    def install_speech(self, size):
-        if not self.job and not self.speech.get(size) and self._room_for(models.size_of(size)):
-            self._download([('speech', size)])
-
-    def delete_speech(self, size):
-        if size == self.active['speech']:
-            return
-        settings, active = self.controller.settings(), dict(self.active)
-        self._run(f'Deleting speech model {size}',
-                  lambda: models.delete_speech(models.speech_hub(settings), size, active),
-                  key='speech:' + size, word='Removing')
-
-    def use(self, role, name):
-        """Switch a feature to an installed model and restart its service. One click: it is easy to switch back."""
-        service_id = 'botv2' if role == 'chat' else 'whisper'
-        previous = self.active[role]
-
-        def apply(value):
-            models.save_setting(shared_env_path(), models.ROLE_SETTINGS[role], value)
-            if self._service(service_id):
-                self.controller.stop(service_id)
-                self.controller.start(service_id)
-
-        def task():
-            try:
-                apply(name)
-                self.active = dict(self.active, **{role: name})  # show it as Active straight away
-            except Exception:
-                apply(previous)  # never leave a half-finished switch behind
-                raise
-        self._run(f'Switching to {name}', task, key='speech:' + name if role == 'speech' else name, word='Switching')

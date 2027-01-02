@@ -80,8 +80,8 @@ class OllamaTests(unittest.TestCase):
         self.assertEqual(FakeOllama.deleted, ['gemma3:4b', 'gemma4:e4b'])
 
 
-class SpeechAndSettingsTests(unittest.TestCase):
-    def test_speech_presence_and_delete(self):
+class SpeechTests(unittest.TestCase):
+    def test_speech_presence(self):
         with tempfile.TemporaryDirectory() as tmp:
             hub = models.speech_hub({'HF_HOME': tmp})
             self.assertFalse(models.speech_installed(hub, 'small'))
@@ -89,23 +89,12 @@ class SpeechAndSettingsTests(unittest.TestCase):
             snapshot.mkdir(parents=True)
             (snapshot / 'model.bin').write_bytes(b'x')
             self.assertTrue(models.speech_installed(hub, 'small'))
-            with self.assertRaises(models.ModelError):
-                models.delete_speech(hub, 'small', {'speech': 'small'})
-            models.delete_speech(hub, 'small', {'speech': 'tiny'})
-            self.assertFalse(models.speech_installed(hub, 'small'))
         with self.assertRaises(models.ModelError):
             models.speech_folder(hub, '../x')
 
-    def test_saving_a_setting_keeps_every_other_line(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            env = Path(tmp, '.env')
-            env.write_text('# note\nBB_SUPABASE_URL=https://a.supabase.co\nBB_BOT_MODEL=gemma4:e4b\n', encoding='utf-8')
-            models.save_setting(env, 'BB_BOT_MODEL', 'gemma3:4b')
-            models.save_setting(env, 'WHISPER_MODEL', 'small')
-            self.assertEqual(env.read_text(encoding='utf-8'),
-                             '# note\nBB_SUPABASE_URL=https://a.supabase.co\nBB_BOT_MODEL=gemma3:4b\nWHISPER_MODEL=small\n')
-            with self.assertRaises(models.ModelError):
-                models.save_setting(env, 'BB_BOT_MODEL', 'x\nBB_SUPABASE_URL=evil')
+    def test_models_are_fixed(self):
+        active = models.active_models({'BOT_MODEL': 'other', 'WHISPER_MODEL': 'small'})
+        self.assertEqual((active['chat'], active['embedding'], active['speech']), ('gemma4:e4b', 'bge-m3', 'small'))
 
 
 if __name__ == '__main__':

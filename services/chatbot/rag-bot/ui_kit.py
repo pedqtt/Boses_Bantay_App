@@ -10,7 +10,7 @@ try:  # smooth corners and icons; the setup window may run before Pillow is inst
 except ImportError:
     Image = ImageDraw = None
 
-from guides import GUIDES, NEEDED, CHOICE
+from guides import GUIDES, NEEDED
 
 BG = '#f3f5f9'       # the page behind the cards
 WHITE = '#ffffff'    # cards

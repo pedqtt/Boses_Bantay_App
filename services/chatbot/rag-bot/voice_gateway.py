@@ -10,7 +10,6 @@ import threading
 from urllib.parse import urlparse
 
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
-MAX_JSON_BYTES = 32768
 MAX_RESPONSE_BYTES = 1024 * 1024
 
 
@@ -42,12 +41,11 @@ class VoiceGateway:
             if connection: connection.close()
 
     def forward(self, path, reader, length, content_type):
-        if path not in {'/transcribe', '/extract', '/summarize'}:
+        if path != '/transcribe':
             raise VoiceFailure(404, 'Hindi available ang endpoint na ito.')
-        limit = MAX_AUDIO_BYTES if path == '/transcribe' else MAX_JSON_BYTES
-        if not 0 < length <= limit:
+        if not 0 < length <= MAX_AUDIO_BYTES:
             raise VoiceFailure(413, 'Masyadong malaki o walang laman ang recording. Mag-record po ng mas maikli.')
-        if path == '/transcribe' and not content_type.lower().startswith('multipart/form-data;'):
+        if not content_type.lower().startswith('multipart/form-data;'):
             raise VoiceFailure(415, 'Hindi mabasa ang audio upload. Subukan pong mag-record muli.')
         if not self.lock.acquire(blocking=False):
             raise VoiceFailure(503, 'May pinoprosesong recording pa. Pakisubukan muli sandali.')
@@ -77,12 +75,8 @@ class VoiceGateway:
                 if response.status != 200 or len(data) > MAX_RESPONSE_BYTES:
                     raise VoiceFailure(503, 'Nagka-problema ang speech service. Pakisubukan muli.')
                 result = json.loads(data)
-                if path == '/transcribe' and (not isinstance(result, dict) or not isinstance(result.get('text'), str)):
+                if not isinstance(result, dict) or not isinstance(result.get('text'), str):
                     raise ValueError('invalid_transcript_response')
-                if path == '/extract' and not isinstance(result, dict):
-                    raise ValueError('invalid_extraction_response')
-                if path == '/summarize' and result is not None and not isinstance(result, dict):
-                    raise ValueError('invalid_summary_response')
                 return result
         except VoiceFailure:
             raise

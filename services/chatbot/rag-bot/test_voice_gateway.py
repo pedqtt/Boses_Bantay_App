@@ -48,12 +48,10 @@ class VoiceGatewayTests(unittest.TestCase):
         with self.assertRaises(HTTPError) as caught: self.post('/transcribe',b'audio',key='bad')
         self.assertEqual(caught.exception.code,401); self.assertEqual(self.received,[])
 
-    def test_extract_and_summary_share_gateway(self):
-        self.result={'location':'synthetic location'}
-        payload=json.dumps({'transcript':'synthetic location','chunk':'story'}).encode()
-        self.assertEqual(self.post('/extract',payload,'application/json'),self.result)
-        self.result=None
-        self.assertIsNone(self.post('/summarize',b'{}','application/json'))
+    def test_report_helper_routes_are_gone(self):
+        for path in ('/extract','/summarize'):
+            with self.assertRaises(HTTPError) as caught: self.post(path,b'{}','application/json')
+            self.assertEqual(caught.exception.code,404)
 
     def test_worker_error_is_friendly_and_does_not_expose_payload(self):
         self.status=500; self.result={'error':'sensitive-internal-payload'}

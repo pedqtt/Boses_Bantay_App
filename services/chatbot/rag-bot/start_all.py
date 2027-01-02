@@ -85,8 +85,6 @@ def ensure_voice(environment, key):
     directory, python = voice_settings(environment)
     env = os.environ.copy()
     env['WHISPER_API_KEY'] = environment.get('VOICE_UPSTREAM_API_KEY') or key
-    env['OLLAMA_MODEL'] = environment.get('VOICE_LLM_MODEL') or 'qwen3:8b'
-    env['OLLAMA_KEEP_ALIVE'] = environment.get('CHAT_KEEP_ALIVE') or '20m'
     # Existing local model cache avoids a model download during startup.
     env['HF_HUB_OFFLINE'] = '1'
     for name in ['WHISPER_MODEL','WHISPER_DEVICE','WHISPER_COMPUTE_TYPE','WHISPER_LANGUAGE']:
@@ -156,7 +154,7 @@ def main():
     else:
         print('Ollama is already running.')
     installed = {m['name'] for m in json.loads(tags)['models']}
-    required_models = [backend_env.get('BOT_MODEL') or 'gemma4:e4b', 'bge-m3']
+    required_models = ['gemma4:e4b', 'bge-m3']
     missing = [name for name in required_models
                if name not in installed and name + ':latest' not in installed]
     if missing:

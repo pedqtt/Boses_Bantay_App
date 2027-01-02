@@ -19,8 +19,7 @@ from ui_kit import BG, WHITE, TEXT, MUTED, BLUE, GREEN, AMBER, RED, LINE
 
 PAGES = {'Services': 'Get this computer ready, then keep it running.',
          'AI models': 'Download what this computer needs.',
-         'Setup': 'See what is ready and connect this computer.',
-         'Host details': 'How this computer is registered and connected.',
+         'Setup': 'Connect this computer and see what is ready.',
          'Logs': 'What each service has been doing.'}
 # check name -> words a first-time user understands
 PLAIN = {'Chatbot Python environment': 'Chatbot files', 'Whisper files and Python': 'Voice-to-text files',
@@ -82,10 +81,7 @@ class DesktopControls:
         self._build_services(); self._build_setup(); self._build_host(); self._build_logs()
         self.models=ModelsPage(self.pages['AI models'].inner,self.root,self.controller)
         self.models.on_download=lambda words:self.steps[1]['detail'].configure(text=words)
-        def open_feature(key):
-            self.show_page('AI models'); self.models.open_feature(key)
         if dev:self.dev_page=dev_tools.DevPage(self.pages['Dev'].inner,self.root,self.controller,dev)
-        self.root.guide_actions={'feature:chatbot':lambda:open_feature('chatbot'),'feature:voice':lambda:open_feature('voice')}
         self.show_page('Services')
 
     def show_page(self,name):
@@ -509,7 +505,7 @@ class DesktopControls:
                                    ('pool','Shared address'),('checked','Last check-in'))),
                   ('This machine',(('machine','Computer name'),('system','Operating system'),('version','App version'))))
         for title,rows in sections:
-            _,body=kit.panel(self.pages['Host details'].inner,title)
+            _,body=kit.panel(self.setup_content,title)
             for index,(key,label) in enumerate(rows):
                 if index:tk.Frame(body,bg=LINE,height=1).pack(fill='x',padx=kit.PAD)
                 line=tk.Frame(body,bg=WHITE); line.pack(fill='x',padx=kit.PAD,pady=9)
@@ -518,7 +514,7 @@ class DesktopControls:
                                anchor='w',justify='left',wraplength=520)
                 value.pack(side='left',fill='x',expand=True)
                 self.host_values[key]=value
-        for key,text in (('machine',platform.node()),('system',windows),('version',node_agent.APP_VERSION)):
+        for key,text in (('machine',platform.node()),('system',windows),('version',node_agent.app_version())):
             self.host_values[key].configure(text=text or '\u2014')
 
     def _show_host(self,identity):

@@ -31,7 +31,17 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-APP_VERSION = '1.0.0-phase3'
+import app_update
+
+
+def app_version():
+    """The build of this install, for example 'Build 20270102172400'. It is the package stamp the installer or the update button
+    wrote when it installed this copy, so every computer reports the same kind of value and they can be compared."""
+    build = app_update.installed_version()
+    return f'Build {build}' if build else 'Unknown build'
+
+
+APP_VERSION = app_version()
 ROOT = Path(__file__).resolve().parent
 DEFAULT_IDENTITY = ROOT / '.private' / 'node-identity.bin'
 HEALTH_TIMEOUT = 2
@@ -109,7 +119,7 @@ def local_health(env=None, opener=urlopen):
               'ollama': 'online' if ollama_ok else 'offline',
               'bot': 'online' if bot_ok else 'offline'}
     health['ready'] = all(value == 'online' for value in health.values())
-    return health, {'installed': models, 'chat': env.get('BOT_MODEL') or 'gemma4:e4b', 'embedding': 'bge-m3'}
+    return health, {'installed': models, 'chat': 'gemma4:e4b', 'embedding': 'bge-m3'}
 
 
 # ------------------------------------------------------------------ agent
@@ -200,7 +210,7 @@ class NodeAgent:
     def enroll(self, code, name=None):
         if self.enrolled:
             raise NodeError('This computer is already enrolled. Use "forget" first to enroll it again.')
-        machine = {'os': f'{platform.system()} {platform.release()}'.strip(), 'app_version': APP_VERSION}
+        machine = {'os': f'{platform.system()} {platform.release()}'.strip(), 'app_version': app_version()}
         rows = self._rpc('bb_node_enroll', {'p_code': code, 'p_node_name': name or None, 'p_machine': machine})
         row = rows[0] if isinstance(rows, list) and rows else rows
         if not isinstance(row, dict) or not row.get('node_id') or not row.get('node_secret'):
@@ -232,7 +242,7 @@ class NodeAgent:
     def heartbeat(self, health=None, models=None, request_count=None):
         if health is None or models is None:
             health, models = local_health()
-        args = {**self._credentials(), 'p_health': health, 'p_app_version': APP_VERSION,
+        args = {**self._credentials(), 'p_health': health, 'p_app_version': app_version(),
                 'p_models': models, 'p_request_count': request_count}
         try:
             return self._sync_record(self._handle_revoked(self._rpc('bb_node_heartbeat', args)))

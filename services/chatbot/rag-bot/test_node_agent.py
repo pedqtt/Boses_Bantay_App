@@ -11,6 +11,7 @@ import secrets
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 from urllib.error import HTTPError
 
@@ -197,6 +198,18 @@ class NodeAgentTests(unittest.TestCase):
         health, models = local_health({}, opener)
         self.assertEqual(health, {'gateway': 'online', 'whisper': 'offline', 'ollama': 'online', 'bot': 'online', 'ready': False})
         self.assertIn('gemma4:e4b', models['installed'])
+
+
+
+
+class AppVersionTests(unittest.TestCase):
+    def test_reports_the_installed_build(self):
+        with mock.patch.object(node_agent.app_update, 'installed_version', return_value='20270102172400'):
+            self.assertEqual(node_agent.app_version(), 'Build 20270102172400')
+
+    def test_says_so_when_no_build_is_recorded(self):
+        with mock.patch.object(node_agent.app_update, 'installed_version', return_value=''):
+            self.assertEqual(node_agent.app_version(), 'Unknown build')
 
 
 if __name__ == '__main__':

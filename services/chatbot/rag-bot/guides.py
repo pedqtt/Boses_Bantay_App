@@ -1,6 +1,6 @@
 """The words on the pop-up guide cards of the Services App and the setup window."""
 
-NEEDED, CHOICE, OPTIONAL = 'Required', 'Selectable', 'Optional'
+NEEDED, OPTIONAL = 'Required', 'Optional'
 
 
 def guide(title, tag, what, todo, skipped='', action=None):
@@ -12,12 +12,10 @@ GUIDES = {
     # pages
     'page:Services': guide('Services', '', 'Programs that serve residents from this computer.',
                            'Follow the next step shown at the top.'),
-    'page:AI models': guide('Models', '', 'AI models used by each feature.',
-                            'Install the required models. Selectable models may be changed at any time.'),
-    'page:Setup': guide('Setup', '', 'System checks and host approval.',
-                        'Resolve required items, then enter the enrollment code.'),
-    'page:Host details': guide('Host details', '', 'How this computer is registered.',
-                               'Give the ID to your administrator when asking for help.'),
+    'page:AI models': guide('Models', '', 'The three AI models Boses Bantay uses.',
+                            'Press Install required if anything is missing.'),
+    'page:Setup': guide('Setup', '', 'System checks, host approval and how this computer is registered.',
+                        'Resolve required items, enter the enrollment code, and give the ID to your administrator when asking for help.'),
     'page:Logs': guide('Logs', OPTIONAL, 'Service activity records. Secret keys are hidden.',
                        'Review when a service fails to start. Newest entries appear last.'),
     # services
@@ -35,16 +33,6 @@ GUIDES = {
                           'Start only during app testing.'),
     'remote': guide('Public address', OPTIONAL, 'Read-only status page of this host.',
                     'Copy the address to check this computer remotely.'),
-    # models
-    'search': guide('Search model', NEEDED, 'Locates relevant passages in barangay documents.',
-                    'Install. The model is fixed because documents are indexed with it.',
-                    'The chatbot cannot answer from documents.'),
-    'answer': guide('Answer model', CHOICE, 'Composes chatbot replies.',
-                    'Select "Use" on an installed model. gemma4:e4b is the tested default.'),
-    'speech': guide('Speech model', CHOICE, 'Transcribes voice reports.',
-                    'large-v3 is recommended with an NVIDIA card, small without one.'),
-    'helper': guide('Report assistant', OPTIONAL, 'Drafts report fields and officer summaries.',
-                    'No action required. The mobile app does not use it yet.'),
     # setup
     'checks': guide('System checks', NEEDED, 'Components required for hosting.',
                     'Use the button beside each item, then "Check again".'),
