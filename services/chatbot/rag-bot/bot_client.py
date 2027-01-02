@@ -50,6 +50,40 @@ class BotClient:
                 raise TimeoutError from None
             raise BotUnavailable(type(error).__name__) from None
 
+    def _staff(self, path, payload, token, timeout):
+        """A staff test: the staff member's own sign-in goes along, so the bot treats it as a staff test (logged as "admin", not as a resident)."""
+        request = Request(self.url + path, data=json.dumps(payload).encode('utf-8'), headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
+        try:
+            with self.opener(request, timeout=timeout) as response:
+                return response.read(1024 * 1024).decode('utf-8', 'replace')
+        except HTTPError as error:
+            raise BotUnavailable(f'HTTP {error.code}') from None
+        except TimeoutError:
+            raise
+        except (URLError, OSError, ValueError) as error:
+            if isinstance(getattr(error, 'reason', None), TimeoutError):
+                raise TimeoutError from None
+            raise BotUnavailable(type(error).__name__) from None
+
+    def staff_ask(self, question, token, timeout=90):
+        """One staff question through the same bot as residents use. Returns (answer, the document line). Not kept in any chat."""
+        text = self._staff('/api/chat', {'question': question, 'history': []}, token, timeout).replace('**', '').strip()
+        if not text:
+            raise BotUnavailable('empty answer')
+        lines = text.split('\n')
+        source = ''
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if lines and lines[-1].startswith('Source:'):
+            source = lines.pop()[len('Source:'):].strip()
+        return '\n'.join(lines).strip(), source
+
+    def staff_examples(self, token, timeout=30):
+        """Example questions the bot can answer from the approved documents (the same ones "Test the bot" offers)."""
+        body = json.loads(self._staff('/api/starters', {'asked': []}, token, timeout) or '{}')
+        found = body.get('questions') if isinstance(body, dict) else None
+        return [q for q in (found or []) if isinstance(q, str) and 5 <= len(q) <= 300][:4]
+
     def history(self, key):
         with self.lock:
             now = self.clock()

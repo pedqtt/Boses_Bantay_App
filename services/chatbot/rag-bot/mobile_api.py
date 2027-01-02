@@ -254,9 +254,13 @@ class MobileChat:
         return {**reply, 'session_id': token}
 
 
+STAFF_TEST_GAP = 15  # seconds between staff tests, for the whole gateway
+
+
 def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_auth=None, mode='legacy'):
     allowed_origins={origin.strip().rstrip("/") for origin in (web_origins or []) if origin.strip()}
     stateless = mode == 'stateless'
+    staff_test_guard, staff_test_running, staff_test_last = threading.Lock(), threading.Lock(), [0.0]
     if stateless and resident_auth is None:
         raise ValueError('Stateless mode needs resident_auth.')
     class Handler(BaseHTTPRequestHandler):
@@ -282,7 +286,7 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
 
         def respond(self, status, body):
             self.skip_body()
-            route=self.path if self.path in {'/health','/status','/api/session','/api/chat','/api/chat/stream','/transcribe','/extract','/summarize'} else '[unknown]'
+            route=self.path if self.path in {'/health','/status','/api/session','/api/chat','/api/chat/stream','/transcribe'} else '[unknown]'
             runtime_logger().info('http request_id=%s method=%s route=%s status=%d duration_ms=%.1f',
                 self.request_id,self.command,route,status,(time.perf_counter()-self.request_started)*1000)
             data = json.dumps(body, ensure_ascii=False).encode('utf-8')
@@ -293,7 +297,7 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('X-Request-ID', self.request_id)
             origin=self.headers.get('Origin','').rstrip('/')
-            if self.path=='/status' and origin and origin in allowed_origins:
+            if self.path in {'/status','/api/staff-test'} and origin and origin in allowed_origins:
                 self.send_header('Access-Control-Allow-Origin',origin)
                 self.send_header('Vary','Origin')
             self.end_headers()
@@ -320,7 +324,7 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
 
         def do_GET(self):
             if self.path=='/health':
-                self.respond(200, {'status':'ok','service':'boses-rag-mobile', 'capabilities':['chat', *(['transcription','extraction','summarization'] if voice_gateway else [])]})
+                self.respond(200, {'status':'ok','service':'boses-rag-mobile', 'capabilities':['chat', *(['transcription'] if voice_gateway else [])]})
                 return
             if self.path!='/status':
                 self.respond(404, {'error':'Not found'});return
@@ -397,18 +401,74 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
 
         def do_OPTIONS(self):
             origin=self.headers.get('Origin','').rstrip('/')
-            if self.path!='/status' or origin not in allowed_origins:
+            if self.path not in {'/status','/api/staff-test'} or origin not in allowed_origins:
                 self.send_response(403);self.send_header('Content-Length','0');self.end_headers();return
             self.send_response(204)
             self.send_header('Access-Control-Allow-Origin',origin)
             self.send_header('Vary','Origin')
-            self.send_header('Access-Control-Allow-Methods','GET, OPTIONS')
-            self.send_header('Access-Control-Allow-Headers','Authorization, ngrok-skip-browser-warning')
+            self.send_header('Access-Control-Allow-Methods','GET, POST, OPTIONS' if self.path=='/api/staff-test' else 'GET, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers','Authorization, Content-Type, ngrok-skip-browser-warning')
             self.send_header('Access-Control-Max-Age','600')
             self.send_header('Content-Length','0')
             self.end_headers()
 
+        def staff_test(self):
+            """A test for signed-in Web Admin staff: one question through the public address and the same bot, marked as a staff test.
+            One at a time and not more often than every STAFF_TEST_GAP seconds, so it cannot slow residents down."""
+            origin=self.headers.get('Origin','').rstrip('/')
+            if not origin or origin not in allowed_origins:
+                self.respond(403,{'error':'This website origin is not allowed.'});return
+            authorization=self.headers.get('Authorization','')
+            if not authorization.startswith('Bearer '):
+                self.respond(401,{'error':'Sign in to the Web Admin to run a staff test.'});return
+            access_token=authorization[7:].strip()
+            authorized=self.web_admin_session_allowed(access_token) if access_token else False
+            if authorized is None:
+                self.respond(503,{'error':'Could not verify the Web Admin session right now. Please retry.'});return
+            if not authorized:
+                self.respond(403,{'error':'A signed-in Web Admin staff account is required.'});return
+            try:
+                length=int(self.headers.get('Content-Length','0'))
+            except ValueError:
+                length=0
+            if not 0 < length <= 2048 or self.headers.get_content_type()!='application/json':
+                self.respond(400,{'error':'Send a small JSON request.'});return
+            self.body_read=True
+            try:
+                payload=json.loads(self.rfile.read(length))
+            except ValueError:
+                payload=None
+            if not isinstance(payload,dict):
+                self.respond(400,{'error':'Expected a JSON object.'});return
+            bot=getattr(engine,'bot',None)
+            try:
+                if payload.get('action')=='examples':
+                    self.respond(200,{'questions':bot.staff_examples(access_token)});return
+                question=redact_personal_text(str(payload.get('question') or '').strip())
+                if payload.get('action')!='ask' or not 5<=len(question)<=300:
+                    self.respond(400,{'error':'Type a question of 5 to 300 characters.'});return
+                with staff_test_guard:
+                    waited=time.monotonic()-staff_test_last[0]
+                    if waited<STAFF_TEST_GAP:
+                        self.respond(429,{'error':f'Please wait {int(STAFF_TEST_GAP-waited)+1} more seconds before the next staff test.'});return
+                    if not staff_test_running.acquire(blocking=False):
+                        self.respond(429,{'error':'A staff test is already running. Please wait for it to finish.'});return
+                    staff_test_last[0]=time.monotonic()
+                try:
+                    began=time.perf_counter()
+                    answer,source=bot.staff_ask(question,access_token)
+                    took=int((time.perf_counter()-began)*1000)
+                finally:
+                    staff_test_running.release()
+                self.respond(200,{'service':'boses-staff-test','marked':'staff test','checked_at':datetime.now(timezone.utc).isoformat(),'question':question,'answer':answer,'source':source,'ms':took})
+            except BotUnavailable:
+                self.respond(503,{'error':'The chatbot is not running on this computer. Please start it in the Services App.'})
+            except TimeoutError:
+                self.respond(504,{'error':'The chatbot took too long to answer.'})
+
         def do_POST(self):
+            if self.path=='/api/staff-test':
+                return self.staff_test()
             stream_started = False
             stream_route = self.path == '/api/chat/stream'
             try:
@@ -430,7 +490,7 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
                     provided = self.headers.get('X-API-Key', '')
                     if not api_key or not hmac.compare_digest(provided.encode(), api_key.encode()):
                         raise APIError(401, 'Hindi tinanggap ang chatbot API key.')
-                voice_route = self.path in {'/transcribe','/extract','/summarize'}
+                voice_route = self.path == '/transcribe'
                 if self.path not in {'/api/session','/api/chat','/api/chat/stream','/api/corrections','/api/rate'} and not voice_route:
                     raise APIError(404, 'Not found')
                 if self.headers.get('Transfer-Encoding'):
@@ -439,8 +499,6 @@ def handler_for(engine, api_key, voice_gateway=None, web_origins=None, resident_
                 if voice_route:
                     if voice_gateway is None:
                         raise APIError(503, 'Hindi pa naka-configure ang speech service. Buksan muli ang Start Boses Bantay.')
-                    if self.path != '/transcribe' and self.headers.get_content_type() != 'application/json':
-                        raise APIError(415, 'Use application/json.')
                     self.body_read = True
                     result = voice_gateway.forward(self.path, self.rfile, length, self.headers.get('Content-Type',''))
                     self.respond(200, result)
