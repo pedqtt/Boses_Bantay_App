@@ -26,8 +26,8 @@ def extra_options():
 # Where the passages live: "supabase" (table public.rag_v2_chunks, approved ones only) or "chroma" (a local folder, only for the tests in evals/).
 VECTOR_STORE = os.getenv("VECTOR_STORE", "supabase")
 MAX_UPLOAD = 25 * 1024 * 1024
-KEEP_ALIVE = os.getenv("KEEP_ALIVE", "12h")  # how long the chat model stays loaded after a question; loading it again makes one person wait about 20 seconds
-EMBED_KEEP = int(os.getenv("EMBED_KEEP", "43200"))  # the same for the search model, in seconds
+KEEP_ALIVE = os.getenv("KEEP_ALIVE", "24h")  # how long the chat model stays loaded after a question; loading it again makes one person wait about 20 seconds
+EMBED_KEEP = int(os.getenv("EMBED_KEEP", "86400"))  # the same for the search model, in seconds
 BARANGAY = os.getenv("BARANGAY", "Milagrosa")
 # Are the answers that staff published in the old Answers page still given? Off: the documents answer. The rows stay in the database.
 PUBLISHED_ANSWERS = os.getenv("PUBLISHED_ANSWERS", "off") == "on"

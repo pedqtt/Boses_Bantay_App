@@ -339,7 +339,7 @@ class ServiceController:
         if service.id == 'botv2':  # also the older separate copy (langchain-rag), so an update can replace it
             return name in {'python.exe','pythonw.exe'} and bool(re.search(r'/(?:bot-v2|langchain-rag)/(?:start|app)\.py\b',command))
         if service.id == 'launcher':
-            return name in {'python.exe','pythonw.exe'} and normalized(BACKEND) in command and bool(re.search(r'\bstart_all\.py\b',command))
+            return name in {'python.exe','pythonw.exe'} and normalized(BACKEND) in command and bool(re.search(r'\b(?:start_all|pilot_keeper)\.py\b',command))
         if service.id == 'whisper':
             env = self.settings()
             directory = Path(env.get('WHISPER_SERVICE_DIR') or PROJECT.parent/'whisper-server')

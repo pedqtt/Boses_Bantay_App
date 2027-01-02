@@ -490,7 +490,7 @@ class BoundedServer(ThreadingHTTPServer):
     daemon_threads = True
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.slots = threading.BoundedSemaphore(48)
+        self.slots = threading.BoundedSemaphore(96)  # more than MAX_WAITING, so a phone in line is never cut off
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
             self.shutdown_request(request)
@@ -505,6 +505,25 @@ class BoundedServer(ThreadingHTTPServer):
             super().process_request_thread(request,address)
         finally:
             self.slots.release()
+
+
+def keep_awake(stopped, every=60):
+    """A sleeping computer answers nobody. While this runs and the computer is plugged in, Windows is asked not to sleep by itself.
+    On battery it sleeps as usual. Closing the lid or choosing Sleep still works, and the request ends with this program."""
+    if os.name != 'nt':
+        return
+    import ctypes
+
+    class Power(ctypes.Structure):
+        _fields_ = [('ac', ctypes.c_ubyte), ('rest', ctypes.c_ubyte * 11)]
+
+    kernel, CONTINUOUS, SYSTEM_REQUIRED = ctypes.windll.kernel32, 0x80000000, 0x00000001
+    while True:
+        power = Power()
+        plugged = not kernel.GetSystemPowerStatus(ctypes.byref(power)) or power.ac != 0  # unknown counts as plugged in
+        kernel.SetThreadExecutionState(ctypes.c_uint(CONTINUOUS | (SYSTEM_REQUIRED if plugged else 0)))
+        if stopped.wait(every):
+            return
 
 
 def main():
@@ -547,6 +566,7 @@ def main():
     voice_key = os.environ.get('VOICE_UPSTREAM_API_KEY') or key
     voice = VoiceGateway(os.environ.get('VOICE_UPSTREAM_URL','http://127.0.0.1:8000'), voice_key) if voice_key else None
     origins=(os.environ.get('WEB_ADMIN_ORIGINS') or 'https://boses-bantay-web-admin.vercel.app,http://localhost:5173,http://localhost:5175').split(',')
+    threading.Thread(target=keep_awake, args=(stopped,), daemon=True).start()
     server = BoundedServer((args.host,args.port),handler_for(engine,key,voice,origins,resident_auth=resident_auth,mode=mode))
     threading.Thread(target=bot.warm, daemon=True).start()  # so the first question is not a cold start
     print(f'Mobile chatbot listening on {args.host}:{args.port} ({mode} mode)',flush=True)
