@@ -9,7 +9,7 @@ for %%V in (3.12 3.11 3.10) do if not defined PYEXE for /f "delims=" %%P in ('py
 
 if not defined PYEXE (
   echo Python was not found. Installing Python 3.12 ^(one time^)...
-  winget install -e --id Python.Python.3.12 --silent --accept-package-agreements --accept-source-agreements
+  winget install -e --id Python.Python.3.12 --version 3.12.10 --silent --accept-package-agreements --accept-source-agreements
   if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" set "PYEXE=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
 )
 

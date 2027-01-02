@@ -60,11 +60,9 @@ class SetupWorker:
     """Runs setup_host.run_setup on a background thread and reports through a queue:
     ('say', text) ('detail', text) ('step', n) ('progress', (n, fraction)) ('ask', error) ('done', exit_code)."""
 
-    def __init__(self, root, package, skip_models=False, skip_tools=False, dry_run=False, chat_model=None, speech_model=None):
+    def __init__(self, root, package, skip_models=False, skip_tools=False, dry_run=False, speech_model=None):
         self.root, self.package = Path(root), Path(package)
         self.flags = dict(skip_models=skip_models, skip_tools=skip_tools, dry_run=dry_run)
-        if chat_model:
-            self.flags['chat_model'] = chat_model
         if speech_model:
             self.flags['speech_model'] = speech_model
         self.events = queue.Queue()

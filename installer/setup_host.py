@@ -52,6 +52,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CHAT_MODEL = 'gemma4:e4b'
 EMBED_MODEL = 'bge-m3'
+# What was tested, so every install is the same. Pinned to the versions running on the administrator's computer.
+OLLAMA_VERSION = '0.40.26'
+MODEL_DIGESTS = {  # what `ollama list` shows as the model's fingerprint
+    'gemma4:e4b': 'dc35e8d9c6061baa6f0fa870975ab6932e2542b579b13ea0f199fa4bb7300c9c',
+    'bge-m3': '7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab',
+}
+SPEECH_COMMITS = {  # the exact Hugging Face revision of each speech model; large-v3 is the tested one
+    'large-v3': 'edaa852ec7e145841d8ffdb056a99866b5f0a478',
+    'small': '536b0662742c02347bc0e980a01041f333bce120',
+}
 OLLAMA_PORT = 11435  # this install's own Ollama (the system-wide one keeps 11434)
 OLLAMA_URL = f'http://127.0.0.1:{OLLAMA_PORT}'
 WINGET_TOOLS = [  # (label, winget id, how to find it afterwards)
@@ -113,7 +123,7 @@ def whisper_choice(has_nvidia_gpu):
     return {'WHISPER_MODEL': 'small', 'WHISPER_DEVICE': 'cpu', 'WHISPER_COMPUTE_TYPE': 'int8'}
 
 
-def build_settings(public, root, gpu, local_key=None, chat_model=None, speech_model=None):
+def build_settings(public, root, gpu, local_key=None, speech_model=None):
     """Everything the shared .env needs on a host computer. Server keys are deliberately absent."""
     root = Path(root)
     whisper_dir = root / 'whisper-server'
@@ -130,8 +140,6 @@ def build_settings(public, root, gpu, local_key=None, chat_model=None, speech_mo
         'BB_WHISPER_SERVICE_DIR': whisper_dir.as_posix(),
         'BB_WHISPER_PYTHON': (whisper_dir / 'venv' / 'Scripts' / 'python.exe').as_posix(),
         'BB_VOICE_UPSTREAM_URL': 'http://127.0.0.1:8000',
-        'BB_BOT_MODEL': chat_model or CHAT_MODEL,
-        'VOICE_LLM_MODEL': chat_model or CHAT_MODEL,  # reuse the chat model for the report helpers
     }
     values.update(whisper_choice(gpu))
     if speech_model:
@@ -457,7 +465,7 @@ def preflight(root, skip_tools=False):
 
 
 # -------------------------------------------------------------------- steps
-OLLAMA_DOWNLOAD = 'https://ollama.com/download/OllamaSetup.exe'  # the publisher's own installer, per user
+OLLAMA_DOWNLOAD = f'https://github.com/ollama/ollama/releases/download/v{OLLAMA_VERSION}/OllamaSetup.exe'  # the publisher's own installer, per user
 
 
 def download_ollama(runner):
@@ -503,7 +511,8 @@ def install_tools(runner):
 
         for attempt in (1, 2) if winget else ():
             runner.say(f'   installing {label}...' if attempt == 1 else f'   trying {label} again...')
-            result = runner.run(['winget', 'install', '-e', '--id', winget_id, '--silent', '--disable-interactivity',
+            pin = ['--version', OLLAMA_VERSION] if tool == 'ollama' else []
+            result = runner.run(['winget', 'install', '-e', '--id', winget_id, *pin, '--silent', '--disable-interactivity',
                                  '--accept-package-agreements', '--accept-source-agreements'], check=False, watch=watch)
             if runner.dry_run or present(tool):
                 break
@@ -557,20 +566,19 @@ def make_environments(runner, root, gpu):
         runner.say(f'   installing {folder.name} requirements (a few minutes)...')
         # faster-whisper passes an option that PyAV 17 and later no longer accept, so every transcription failed
         extra = ['av>=11,<17'] if folder.name == 'whisper-server' else []
+        lock = HERE / 'locks' / f'{folder.name}.txt'  # every package at the tested version, not only the ones named above
+        pinned = ['-c', lock] if lock.is_file() else []
         runner.run([python, '-m', 'pip', 'install', '--disable-pip-version-check', '--retries', '5', '--timeout', '60',
-                    '-r', requirements, *extra], attempts=3, watch=watch)
+                    '-r', requirements, *pinned, *extra], attempts=3, watch=watch)
         if folder.name == 'bot-v2' and requirements.is_file():  # tells bot-v2/start.py that its packages are in place
             (folder / venv_name / 'installed.sha256').write_text(hashlib.sha256(requirements.read_bytes().replace(b'\r\n', b'\n')).hexdigest(), encoding='ascii')
     runner.progress(1)
 
 
-def write_settings(runner, root, public, gpu, chat_model=None, speech_model=None):
+def write_settings(runner, root, public, gpu, speech_model=None):
     env_path = Path(root) / '.env'
     existing = env_path.read_text(encoding='utf-8-sig') if env_path.is_file() else ''
-    merged = merge_env_text(existing, build_settings(public, root, gpu, chat_model=chat_model, speech_model=speech_model))
-    if chat_model:  # picked in the setup window, so it replaces an earlier choice
-        for name in ('BB_BOT_MODEL', 'VOICE_LLM_MODEL'):
-            merged = re.sub(rf'(?m)^{name}=.*$', lambda _: f'{name}={chat_model}', merged)
+    merged = merge_env_text(existing, build_settings(public, root, gpu, speech_model=speech_model))
     if speech_model:
         merged = re.sub(r'(?m)^WHISPER_MODEL=.*$', lambda _: f'WHISPER_MODEL={speech_model}', merged)
     if runner.dry_run:
@@ -587,17 +595,17 @@ def write_settings(runner, root, public, gpu, chat_model=None, speech_model=None
 
 
 # ------------------------------------------------------------------- models
-def required_ollama_models(chat_model=None):
-    return [chat_model or CHAT_MODEL, EMBED_MODEL]
+def required_ollama_models():
+    return [CHAT_MODEL, EMBED_MODEL]
 
 
 def chosen_models(root):
-    """The chat and speech models saved in this install's settings ({} before setup wrote them)."""
+    """The speech model saved in this install's settings ({} before setup wrote it)."""
     try:
         values = parse_env((Path(root) / '.env').read_text(encoding='utf-8-sig'))
     except OSError:
         return {}
-    return {key: values[name] for key, name in (('chat', 'BB_BOT_MODEL'), ('speech', 'WHISPER_MODEL')) if values.get(name)}
+    return {key: values[name] for key, name in (('speech', 'WHISPER_MODEL'),) if values.get(name)}
 
 
 def ollama_manifest(models_dir, name):
@@ -706,7 +714,9 @@ CONNECTIONS, SPLIT_ABOVE, TRIES = 4, 64 * 1024 ** 2, 6
 def speech_files(size):
     """(repository, commit, [(name, bytes, sha256 or None)]) for one speech model."""
     repo = f'Systran/faster-whisper-{size}'
-    with urllib.request.urlopen(f'{HF}/api/models/{repo}?blobs=true', timeout=60) as response:
+    commit = SPEECH_COMMITS.get(size)
+    where = f'{repo}/revision/{commit}' if commit else repo
+    with urllib.request.urlopen(f'{HF}/api/models/{where}?blobs=true', timeout=60) as response:
         data = json.load(response)
     files = [(item['rfilename'], item['size'], (item.get('lfs') or {}).get('sha256'))
              for item in data['siblings'] if item['rfilename'].startswith(SPEECH_FILES)]
@@ -865,7 +875,7 @@ def ensure_models(runner, root, gpu):
 
     # Ollama models
     say('   Resident chatbot')
-    names = required_ollama_models(chosen.get('chat'))
+    names = required_ollama_models()
     for name in names:
         if ollama_model_complete(dirs['ollama'], name):
             say(f'   AI model {name}: already in {dirs["ollama"]}')
@@ -898,9 +908,38 @@ def ensure_models(runner, root, gpu):
 
             # Finishes instantly when the model is complete; downloads only what is missing.
             runner.run([ollama, 'pull', name], env=env, attempts=4, watch=watch)
+        if not runner.dry_run:
+            check_model_fingerprints(runner, names)
     finally:
         if server is not None:
             server.terminate()
+
+
+def check_model_fingerprints(runner, names):
+    """Tell the person when a model is not the exact build that was tested (Ollama can change what a name points to)."""
+    try:
+        with urllib.request.urlopen(OLLAMA_URL + '/api/tags', timeout=30) as response:
+            listed = {item['name'].removesuffix(':latest'): item.get('digest', '') for item in json.load(response)['models']}
+    except (OSError, ValueError, KeyError):
+        runner.say('   WARNING: could not check the AI models against the tested versions.')
+        return
+    for name in names:
+        wanted = MODEL_DIGESTS.get(name)
+        if wanted and listed.get(name.removesuffix(':latest')) != wanted:
+            runner.say(f'   WARNING: {name} is not the build that was tested with Boses Bantay. Answers may differ from the other computers.')
+            runner.log(f'{name}: fingerprint {listed.get(name.removesuffix(":latest"), "missing")[:12]} instead of {wanted[:12]}')
+
+
+def verify_package(folder):
+    """Stops setup when a file in the unpacked package is not the one that was built (damaged download)."""
+    manifest = Path(folder) / 'MANIFEST.sha256'
+    if not manifest.is_file():
+        return  # a developer's folder, not a built package
+    for line in manifest.read_text(encoding='utf-8').splitlines():
+        digest, _, name = line.partition('  ')
+        path = Path(folder) / name
+        if not name or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise SetupError(f'The setup package is damaged ({name} does not match). Download the setup file again.')
 
 
 def create_shortcut(runner, root):
@@ -1005,7 +1044,7 @@ def default_root():
 
 
 def run_setup(root, package=HERE, skip_models=False, skip_tools=False, skip_enroll=False, dry_run=False,
-              say=print, detail=None, cancel=None, step=None, enrollment=None, chat_model=None, speech_model=None,
+              say=print, detail=None, cancel=None, step=None, enrollment=None, speech_model=None,
               progress=None):
     """The whole setup. Used by the command line and by the window (setup_gui.py).
 
@@ -1034,6 +1073,7 @@ def run_setup(root, package=HERE, skip_models=False, skip_tools=False, skip_enro
         if not dry_run and len(str(root)) > MAX_ROOT:  # some Python packages nest very deeply
             raise SetupError('The install folder path is too long for Windows. Choose a shorter one, such as C:\\BosesBantay.')
         public = read_public_config(package)
+        verify_package(package)
         if not dry_run:
             try:
                 log.parent.mkdir(parents=True, exist_ok=True)
@@ -1059,7 +1099,7 @@ def run_setup(root, package=HERE, skip_models=False, skip_tools=False, skip_enro
         runner.check_cancelled()
         mark(4)
         say('4/6 Setting up Python and settings')
-        write_settings(runner, root, public, gpu, chat_model, speech_model)
+        write_settings(runner, root, public, gpu, speech_model=speech_model)
         if not dry_run:
             make_environments(runner, root, gpu)
         mark(5)

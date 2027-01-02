@@ -18,6 +18,7 @@ Safety checks before the zip is written:
   * no tests, documents, recordings, transcripts, virtual environments or .env files
 """
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -162,21 +163,65 @@ def build(mobile=MOBILE, whisper=None, env_file=None, out=None):
     env = parse_env(env_file.read_text(encoding='utf-8-sig'))
     config = public_config(env)
     config['package_version'] = time.strftime('%Y%m%d%H%M%S')  # lets an installed copy know when a newer setup arrives
-    files = collect(mobile, whisper)
-    for extra, target in ((HERE / 'setup_host.py', 'setup_host.py'), (HERE / 'setup_gui.py', 'setup_gui.py'), (HERE / 'Setup-BosesBantay.cmd', 'Setup-BosesBantay.cmd')):
-        if not extra.is_file():
-            raise BuildError(f'{extra.name} is missing from the installer folder.')
-        files.append((extra, target))
+    files = package_sources(mobile, whisper)
     scan(files, env)
     out.parent.mkdir(parents=True, exist_ok=True)
     temporary = out.with_suffix('.partial')
     with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as package:
         for source, target in files:
             package.write(source, target)
-        package.writestr('public-config.json', json.dumps(config, indent=2) + '\n')
-        package.writestr('README.txt', README)
+        config_text = json.dumps(config, indent=2) + '\n'
+        readme = README + f'\nPackage version: {config["package_version"]}\n'
+        package.writestr('public-config.json', config_text)
+        package.writestr('README.txt', readme)
+        lines = [f'{hashlib.sha256(Path(source).read_bytes()).hexdigest()}  {target}' for source, target in files]
+        lines += [f'{hashlib.sha256(text.encode("utf-8")).hexdigest()}  {name}'
+                  for name, text in (('public-config.json', config_text), ('README.txt', readme))]
+        package.writestr('MANIFEST.sha256', '\n'.join(sorted(lines, key=lambda line: line.split('  ', 1)[1])) + '\n')
     temporary.replace(out)
-    return out, len(files) + 2
+    problems = verify(out, mobile, whisper)
+    if problems:
+        out.unlink(missing_ok=True)
+        raise BuildError('The finished package does not match its source: ' + '; '.join(problems[:5]))
+    return out, len(files) + 3
+
+
+def package_sources(mobile, whisper):
+    """Every file that goes into the package: (source path, path inside the zip)."""
+    files = collect(mobile, whisper)
+    for extra, target in ((HERE / 'setup_host.py', 'setup_host.py'), (HERE / 'setup_gui.py', 'setup_gui.py'),
+                          (HERE / 'Setup-BosesBantay.cmd', 'Setup-BosesBantay.cmd'),
+                          (HERE / 'locks' / 'bot-v2.txt', 'locks/bot-v2.txt'),
+                          (HERE / 'locks' / 'whisper-server.txt', 'locks/whisper-server.txt')):
+        if not extra.is_file():
+            raise BuildError(f'{extra.name} is missing from the installer folder.')
+        files.append((extra, target))
+    return files
+
+
+def verify(package_path, mobile=MOBILE, whisper=None):
+    """[] when the zip holds exactly today's source files and a manifest that matches; else what is wrong."""
+    mobile = Path(mobile)
+    whisper = Path(whisper or mobile.parent / 'whisper-server')
+    problems = []
+    with zipfile.ZipFile(package_path) as package:
+        names = set(package.namelist())
+        expected = {target: Path(source).read_bytes() for source, target in package_sources(mobile, whisper)}
+        for target, data in expected.items():
+            if target not in names:
+                problems.append(f'{target} is missing')
+            elif package.read(target) != data:
+                problems.append(f'{target} differs from the source')
+        extra = names - set(expected) - {'public-config.json', 'README.txt', 'MANIFEST.sha256'}
+        problems += [f'{name} is not in the source' for name in sorted(extra)]
+        try:
+            listed = dict(line.split('  ', 1)[::-1] for line in package.read('MANIFEST.sha256').decode('utf-8').splitlines() if line)
+        except KeyError:
+            return problems + ['MANIFEST.sha256 is missing']
+        for name in names - {'MANIFEST.sha256'}:
+            if listed.get(name) != hashlib.sha256(package.read(name)).hexdigest():
+                problems.append(f'{name} does not match MANIFEST.sha256')
+    return problems
 
 
 def main(argv=None):
@@ -185,7 +230,15 @@ def main(argv=None):
     parser.add_argument('--whisper', type=Path)
     parser.add_argument('--env', type=Path, dest='env_file')
     parser.add_argument('--out', type=Path)
+    parser.add_argument('--verify', type=Path, metavar='ZIP', help='check an existing package against the source and stop')
     args = parser.parse_args(argv)
+    if args.verify:
+        try:
+            problems = verify(args.verify, args.mobile, args.whisper)
+        except (BuildError, OSError, zipfile.BadZipFile) as error:
+            problems = [str(error)]
+        print('The package matches its source.' if not problems else 'The package does NOT match its source:\n  ' + '\n  '.join(problems))
+        return 1 if problems else 0
     try:
         out, count = build(args.mobile, args.whisper, args.env_file, args.out)
     except BuildError as error:

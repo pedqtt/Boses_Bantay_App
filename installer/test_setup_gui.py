@@ -4,6 +4,7 @@ import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
 import zipfile
 import hashlib
 import io
@@ -293,17 +294,15 @@ class SafetyTests(unittest.TestCase):
 
 
 class ModelChoiceTests(unittest.TestCase):
-    def test_model_picked_in_setup_is_saved_and_can_be_changed(self):
+    def test_only_the_tested_models_are_required_and_settings_hold_no_chat_choice(self):
+        self.assertEqual(setup.required_ollama_models(), ['gemma4:e4b', 'bge-m3'])
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(setup.subprocess, 'run'):
             runner = setup.Runner(say=lambda *_: None)
-            for model in ('gemma3:4b', 'qwen3:8b'):
-                setup.write_settings(runner, tmp, PUBLIC, False, model)
-                self.assertEqual(setup.chosen_models(tmp)['chat'], model)
-                self.assertEqual(setup.required_ollama_models(model)[0], model)
             setup.write_settings(runner, tmp, PUBLIC, False, speech_model='medium')
-            self.assertEqual(setup.chosen_models(tmp)['speech'], 'medium')
-            setup.write_settings(runner, tmp, PUBLIC, False)  # no choice made: the earlier one stays
-            self.assertEqual(setup.chosen_models(tmp)['chat'], 'qwen3:8b')
+            self.assertEqual(setup.chosen_models(tmp), {'speech': 'medium'})
+            text = (Path(tmp) / '.env').read_text(encoding='utf-8')
+            self.assertNotIn('BB_BOT_MODEL', text)
+            self.assertNotIn('VOICE_LLM_MODEL', text)
 
 
 class OneProgramTests(unittest.TestCase):
